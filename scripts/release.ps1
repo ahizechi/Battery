@@ -4,8 +4,8 @@
 # SHA256SUMS.txt against the files GitHub serves, signs it with the release key (scripts\sign-release.ps1),
 # checks the signature against the key built into the app, uploads SHA256SUMS.txt.sig and, with
 # -NotesFile, sets the release notes. The key never leaves this PC.
-# Key password: typed when asked, or read from -PasswordFile if that file exists (a plain-text file you
-# create yourself; anyone who can read it and the key file can sign releases, so keep both private).
+# Run scripts\save-release-password.ps1 once to unlock signing automatically for this Windows account.
+# -PasswordFile remains available for a legacy plaintext password file.
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [string]$NotesFile,
@@ -17,6 +17,7 @@ $root = Split-Path $PSScriptRoot -Parent
 $repo = 'ahizechi/Battery'
 $tag = "v$Version"
 Import-Module (Join-Path $PSScriptRoot 'release-key.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'release-password.psm1') -Force
 
 function Step([string]$text) { Write-Host ''; Write-Host "== $text" }
 # Named Invoke-*, not Git / Gh: PowerShell finds functions before programs, so `& git` inside a function
@@ -29,16 +30,18 @@ if (-not (Test-Path -LiteralPath $KeyFile)) { throw "No release key at $KeyFile 
 if ($NotesFile -and -not (Test-Path -LiteralPath $NotesFile)) { throw "Notes file not found: $NotesFile" }
 if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw 'The GitHub CLI (gh) is needed and signed in.' }
 
-Step "Checking that main is clean, current and green"
+# Check signing before a tag, upload or long build. Setup is local and never publishes.
+$signingPassword = Get-ReleaseKeyPassword -KeyFile $KeyFile -PasswordFile $PasswordFile -NonInteractive
+$null = Save-ReleaseKeyPassword -KeyFile $KeyFile -Password $signingPassword
+
+Step "Checking that main is clean and current"
 if ((Invoke-Git branch --show-current) -ne 'main') { throw 'Switch to main first.' }
 if (Invoke-Git status --porcelain) { throw 'Uncommitted changes: commit or stash them first.' }
 Invoke-Git fetch -q origin --tags
 $head = Invoke-Git rev-parse HEAD
 if ($head -ne (Invoke-Git rev-parse origin/main)) { throw 'Local main differs from GitHub main: pull or push first.' }
 if (Invoke-Git tag --list $tag) { throw "Tag $tag already exists." }
-$ci = Invoke-Gh run list -R $repo -b main -c $head -w build -L 1 --json 'conclusion,status' | ConvertFrom-Json  # quoted: a bare a,b is an array in PowerShell
-if (-not $ci -or $ci[0].conclusion -ne 'success') { throw "CI for main ($($head.Substring(0,7))) has not passed yet; wait for it, then run this again." }
-Write-Host "main $($head.Substring(0,7)) is clean, pushed and its CI passed."
+Write-Host "main $($head.Substring(0,7)) is clean and pushed. The release-tag build will run the tests."
 
 Step "Tagging $tag and pushing it"
 Invoke-Git tag -a $tag -m "Battery $Version"
@@ -73,11 +76,7 @@ if ($listed -lt 2) { throw 'SHA256SUMS.txt lists fewer files than expected.' }
 
 Step "Signing the checksum list"
 $sig = Join-Path $work 'SHA256SUMS.txt.sig'
-$signArgs = @{ Version = $Version; KeyFile = $KeyFile; SumsFile = $sums; OutFile = $sig; Yes = $true }
-if (Test-Path -LiteralPath $PasswordFile) {
-    $signArgs.Password = ConvertTo-SecureString ((Get-Content -LiteralPath $PasswordFile -Raw).Trim()) -AsPlainText -Force
-    Write-Host "Using the password in $PasswordFile."
-}
+$signArgs = @{ Version = $Version; KeyFile = $KeyFile; SumsFile = $sums; OutFile = $sig; Yes = $true; Password = $signingPassword }
 & (Join-Path $PSScriptRoot 'sign-release.ps1') @signArgs
 $public = [regex]::Match([IO.File]::ReadAllText((Join-Path $root 'src\update_public_key.h')), '"([A-Za-z0-9+/=]{40,})"').Groups[1].Value
 $signature = [Convert]::FromBase64String((Get-Content -LiteralPath $sig -Raw).Trim())

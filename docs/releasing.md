@@ -20,20 +20,39 @@ powershell -ExecutionPolicy Bypass -File scripts\new-release-key.ps1
 
 ## Every release: one command
 
-From an up-to-date, clean `main` whose CI has passed:
+Once on each Windows account used to sign releases, save the existing key password:
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\save-release-password.ps1
+```
+
+The password is checked against the existing key, then saved beside it as
+`release-key.wbk.dpapi`, encrypted by Windows for the current account. Future releases
+unlock it automatically. The password is never stored as plaintext by this setup.
+Keep the original `.wbk` key and its password for recovery on another Windows account
+or PC. Programs running as your account can use the saved credential to sign releases.
+Remove the `.dpapi` file to stop remembering the password, or run the setup with
+`-Replace` to enter it again. The original key file is preserved.
+
+From an up-to-date, clean `main`:
 
 ```
 powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Version 1.2.3 [-NotesFile notes.md]
 ```
 
-It tags `main`, pushes the tag, waits for CI to build, test and publish the release (about 10
+It checks that signing is configured before creating a tag, then tags `main`, pushes
+the tag, waits for CI to build, test and publish the release (about 10
 minutes), checks `SHA256SUMS.txt` against the SHA-256 GitHub reports for each file, signs it, checks the
 signature against the key in `src\update_public_key.h`, uploads `SHA256SUMS.txt.sig` and sets the title
 (and, with `-NotesFile`, the notes). The version comes from the tag; no file needs a version bump.
 
-The key password is asked for, unless `%USERPROFILE%\.wirelessbattery\release-key.pass` exists: then it is
-read from there (a plain-text file you create yourself, like Mora's release flow). Anyone who can read
-both that file and the key file can sign releases, so keep them private and backed up.
+Standard release builds run on GitHub when a version tag is pushed. They can remain
+hosted because this source repository is public. An extra build on every ordinary
+push or pull request is unnecessary for this release command.
+
+`-PasswordFile` still accepts an existing plaintext password file for compatibility.
+New setup should use the Windows-protected store above. An unreadable saved credential
+fails before tagging and tells you how to run setup again.
 
 ## Every release: by hand
 
@@ -47,8 +66,9 @@ The same steps, if the script cannot be used:
    powershell -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -Version 1.2.3
    ```
 
-   It downloads `SHA256SUMS.txt` from the release, shows it, asks you to confirm, asks for the key
-   password and writes `SHA256SUMS.txt.sig`. If you have the same files in `dist\` (a local build of
+   It downloads `SHA256SUMS.txt` from the release, shows it, asks you to confirm, uses the
+   saved key password and writes `SHA256SUMS.txt.sig`. On an account without a saved
+   password it asks once and remembers it after a successful signature. If you have the same files in `dist\` (a local build of
    that version), it shows whether they match.
 3. Upload `SHA256SUMS.txt.sig` to the release (the script opens the edit page). From then on the app
    offers **Download and install**. Before that it shows the update but only links to the release page.

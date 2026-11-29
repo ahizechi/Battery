@@ -8,11 +8,14 @@ param(
     [string]$KeyFile = (Join-Path $env:USERPROFILE '.wirelessbattery\release-key.wbk'),
     [string]$SumsFile,       # sign a local SHA256SUMS.txt instead of downloading the release's
     [string]$OutFile,        # default: SHA256SUMS.txt.sig in the current folder
-    [Security.SecureString]$Password,  # for tests; normally asked for
+    [Security.SecureString]$Password,
+    [string]$PasswordFile,    # optional legacy plaintext password file
+    [switch]$NonInteractive,
     [switch]$Yes             # do not ask before signing
 )
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'release-key.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'release-password.psm1') -Force
 $repo = 'ahizechi/Battery'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Version must be MAJOR.MINOR.PATCH, for example 1.2.3.' }
 if (-not (Test-Path -LiteralPath $KeyFile)) { throw "No key file at $KeyFile. Create one with scripts\new-release-key.ps1." }
@@ -49,7 +52,7 @@ if (-not $Yes) {
     $answer = Read-Host "Sign this list for version ${Version}? Only do this for a release you published (y/n)"
     if ($answer -ne 'y') { Write-Host 'Not signed.'; exit 1 }
 }
-if (-not $Password) { $Password = Read-Host 'Key password' -AsSecureString }
+$Password = Get-ReleaseKeyPassword -KeyFile $KeyFile -Password $Password -PasswordFile $PasswordFile -NonInteractive:$NonInteractive
 
 $private = Unprotect-ReleaseKey ([IO.File]::ReadAllBytes($KeyFile)) $Password
 $key = [Security.Cryptography.CngKey]::Import($private, [Security.Cryptography.CngKeyBlobFormat]::EccPrivateBlob)
@@ -61,6 +64,7 @@ $publicText = Get-PublicKeyText $key
 $key.Dispose()
 
 if (-not (Test-ReleaseSignature $data $signature $publicText)) { throw 'The new signature did not verify. Nothing was written.' }
+$null = Save-ReleaseKeyPassword -KeyFile $KeyFile -Password $Password
 $header = [IO.File]::ReadAllText((Join-Path $root 'src\update_public_key.h'))
 if ($header -notmatch [regex]::Escape($publicText)) {
     Write-Warning 'This key is not in src\update_public_key.h: builds from this repository will not accept the signature.'

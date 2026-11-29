@@ -2,11 +2,9 @@ name: build
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-  pull_request:
 
-# Read-only by default: builds of pull requests cannot change the repository or releases.
+# Read-only by default; only the publication job can change releases.
 permissions:
   contents: read
 
@@ -42,6 +40,10 @@ jobs:
       - name: Test device protocols and Windows updater
         shell: msys2 {0}
         run: make test VERSION="$WB_VERSION" CHANNEL="$WB_CHANNEL"
+
+      - name: Test saved signing-password handling with disposable keys
+        shell: powershell
+        run: ./scripts/test-release-password.ps1
 
       - name: Install Inno Setup
         shell: pwsh
