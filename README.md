@@ -2,6 +2,8 @@
 
 **Your wireless batteries, on the Windows taskbar.**
 
+[![Downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fahizechi%2FBattery%2Fbadges%2Fdownloads.json)](https://github.com/ahizechi/Battery/releases)
+
 Battery shows the charge of your headsets, mice, keyboards, controllers, earbuds and phone next to the clock, with a
 level bar under each one. It is a lean fork of BatteryHub by KrisGFX and its contributors.
 
