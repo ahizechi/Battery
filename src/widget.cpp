@@ -4,6 +4,7 @@
 #include "widget_rules.h"
 
 #include <commctrl.h>
+#include <dwrite_3.h>
 #include <uiautomation.h>
 #include <algorithm>
 #include <climits>
@@ -315,41 +316,87 @@ wchar_t Glyph(DeviceKind k, bool bluetooth) {
 }
 constexpr wchar_t kBatteryUnknown = 0xE996;  // shown when there is nothing to display
 
-// Creates a font, falling back when the preferred face is not installed (GDI would silently substitute).
-HFONT MakeFont(int px, int weight, const wchar_t* face, const wchar_t* fallback, int fallbackPx = 0);
+// The strip's text is drawn with DirectWrite, as Glide draws its tray reading: grayscale smoothing, glyphs at
+// sub-pixel positions, and Windows' own text gamma and contrast. GDI drew it before, and Geist has none of the
+// hinting GDI needs at taskbar sizes, so its strokes fell between pixels and looked blotchy (Zek, 12 Dec 2026).
+// dwrite.dll is part of Windows; the factory, Geist and the rendering settings are made the first time the
+// strip is drawn and kept for the life of the process.
+IDWriteFactory* g_dw;
+IDWriteRenderingParams* g_textParams;
+IDWriteFontCollection* g_geist;  // Geist from the exe's resources, or null when it could not be loaded
+bool g_dwTried = false;
 
-HFONT MakeFont(int px, int weight, const wchar_t* face, const wchar_t* fallback, int fallbackPx) {
-    for (const wchar_t* f : { face, fallback }) {
-        int h_px = (f == fallback && fallbackPx > 0) ? fallbackPx : px;
-        HFONT h = CreateFontW(-h_px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                              ANTIALIASED_QUALITY, DEFAULT_PITCH, f);
-        HDC dc = CreateCompatibleDC(nullptr);
-        HGDIOBJ o = SelectObject(dc, h);
-        wchar_t got[LF_FACESIZE] = {};
-        GetTextFaceW(dc, LF_FACESIZE, got);
-        SelectObject(dc, o);
-        DeleteDC(dc);
-        if (!_wcsicmp(got, f) || f == fallback) return h;
-        DeleteObject(h);
-    }
-    return nullptr;
+template <class T> void SafeRelease(T*& p) {
+    if (p) p->Release();
+    p = nullptr;
+}
+
+bool EnsureDWrite() {
+    if (g_dwTried) return g_dw && g_textParams;
+    g_dwTried = true;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&g_dw))))
+        return false;
+    // Windows' text gamma and contrast, with grayscale smoothing: the strip is alpha-blended, so no ClearType.
+    IDWriteRenderingParams* def = nullptr;
+    if (FAILED(g_dw->CreateRenderingParams(&def))) return false;
+    const float gamma = def->GetGamma(), contrast = def->GetEnhancedContrast();
+    float grayContrast = contrast;
+    IDWriteRenderingParams1* def1 = nullptr;
+    if (SUCCEEDED(def->QueryInterface(__uuidof(IDWriteRenderingParams1), reinterpret_cast<void**>(&def1))))
+        grayContrast = def1->GetGrayscaleEnhancedContrast();
+    IDWriteFactory1* f1 = nullptr;
+    IDWriteRenderingParams1* custom = nullptr;
+    if (SUCCEEDED(g_dw->QueryInterface(__uuidof(IDWriteFactory1), reinterpret_cast<void**>(&f1))) &&
+        SUCCEEDED(f1->CreateCustomRenderingParams(gamma, contrast, grayContrast, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
+                                                  DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, &custom)))
+        g_textParams = custom;
+    else
+        g_dw->CreateCustomRenderingParams(gamma, contrast, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
+                                          DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, &g_textParams);
+    SafeRelease(f1);
+    SafeRelease(def1);
+    SafeRelease(def);
+    return g_textParams != nullptr;
 }
 
 // Geist (Vercel, SIL Open Font License; installer\THIRD_PARTY_NOTICES.txt), the typeface of Zek's Glide: the strip's
 // numbers and tags use its SemiBold. res\Geist-Variable.ttf is unpacked from Glide's Geist-Variable.woff2 and built
-// into the exe; it is loaded, privately to this process, the first time the strip is drawn. GDI lists each named
-// instance of the variable font as a face of its own, so SemiBold is asked for by name at normal weight (asking for
-// "Geist" at semibold weight would embolden the regular instance instead).
-constexpr wchar_t kGeist[] = L"Geist SemiBold";
+// into the exe; DirectWrite reads it in place, privately to this process, the first time the strip is drawn. The
+// variable font's named instances become one family, "Geist", so SemiBold is asked for by weight.
 bool g_geistTried = false;
-bool g_geistLoaded = false;
+
+// The font data is the exe's own resource (or, in the layout test, a buffer that outlives the test), so DirectWrite
+// reads it in place and this owner keeps nothing alive.
+struct StaticOwner : IUnknown {
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** p) override {
+        *p = id == __uuidof(IUnknown) ? this : nullptr;
+        return *p ? S_OK : E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+} g_staticOwner;
 
 bool LoadGeist(const void* data, DWORD size) {
     g_geistTried = true;
-    DWORD faces = 0;
-    // GDI keeps its own copy; the font stays registered for the life of the process.
-    g_geistLoaded = AddFontMemResourceEx(const_cast<void*>(data), size, nullptr, &faces) != nullptr && faces > 0;
-    return g_geistLoaded;
+    if (!EnsureDWrite()) return false;
+    IDWriteFactory5* f5 = nullptr;  // Windows 10 1703 and later; earlier, Segoe UI is used
+    IDWriteInMemoryFontFileLoader* loader = nullptr;
+    IDWriteFontFile* file = nullptr;
+    IDWriteFontSetBuilder1* builder = nullptr;
+    IDWriteFontSet* set = nullptr;
+    IDWriteFontCollection1* coll = nullptr;
+    if (SUCCEEDED(g_dw->QueryInterface(__uuidof(IDWriteFactory5), reinterpret_cast<void**>(&f5))) &&
+        SUCCEEDED(f5->CreateInMemoryFontFileLoader(&loader)) && SUCCEEDED(f5->RegisterFontFileLoader(loader)) &&
+        SUCCEEDED(loader->CreateInMemoryFontFileReference(f5, data, size, &g_staticOwner, &file)) &&
+        SUCCEEDED(f5->CreateFontSetBuilder(&builder)) && SUCCEEDED(builder->AddFontFile(file)) &&
+        SUCCEEDED(builder->CreateFontSet(&set)) && SUCCEEDED(f5->CreateFontCollectionFromFontSet(set, &coll)))
+        g_geist = coll;
+    SafeRelease(set);
+    SafeRelease(builder);
+    SafeRelease(file);
+    SafeRelease(loader);  // the factory keeps the registered loader
+    SafeRelease(f5);
+    return g_geist != nullptr;
 }
 
 void EnsureGeist() {
@@ -361,39 +408,37 @@ void EnsureGeist() {
     if (p) LoadGeist(p, SizeofResource(nullptr, r));
 }
 
-// Geist SemiBold at px pixels, or null when it is not loaded.
-HFONT GeistFont(int px) {
-    if (!g_geistLoaded) return nullptr;
-    HFONT h = CreateFontW(-px, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-                          ANTIALIASED_QUALITY, DEFAULT_PITCH, kGeist);
-    HDC dc = CreateCompatibleDC(nullptr);
-    HGDIOBJ o = SelectObject(dc, h);
-    wchar_t got[LF_FACESIZE] = {};
-    GetTextFaceW(dc, LF_FACESIZE, got);
-    SelectObject(dc, o);
-    DeleteDC(dc);
-    if (_wcsicmp(got, kGeist)) {
-        DeleteObject(h);
-        return nullptr;
-    }
-    return h;
+bool HasFamily(const wchar_t* name) {
+    IDWriteFontCollection* sys = nullptr;
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    if (SUCCEEDED(g_dw->GetSystemFontCollection(&sys, FALSE))) sys->FindFamilyName(name, &index, &exists);
+    SafeRelease(sys);
+    return exists;
 }
 
-// Whether the font has a glyph for every character of s (GDI does not fall back from a private font).
-bool Covers(HFONT font, const std::wstring& s) {
-    if (!font || s.empty()) return false;
-    HDC dc = CreateCompatibleDC(nullptr);
-    HGDIOBJ o = SelectObject(dc, font);
-    std::vector<WORD> glyphs(s.size());
-    bool all = GetGlyphIndicesW(dc, s.c_str(), (int)s.size(), glyphs.data(), GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR;
-    for (WORD g : glyphs) all = all && g != 0xFFFF;
-    SelectObject(dc, o);
-    DeleteDC(dc);
-    return all;
-}
+// One text style of the strip: a DirectWrite text format, empty when DirectWrite is unavailable.
+struct Font {
+    IDWriteTextFormat* tf = nullptr;
+    Font() = default;
+    Font(const Font&) = delete;
+    Font& operator=(const Font&) = delete;
+    Font(Font&& o) noexcept : tf(o.tf) { o.tf = nullptr; }
+    ~Font() { SafeRelease(tf); }
+};
 
-// Geist when it can show s, otherwise the Segoe fallback (translated level words in other scripts).
-HFONT Pick(HFONT geist, HFONT segoe, const std::wstring& s) { return Covers(geist, s) ? geist : segoe; }
+// Geist when `geist` is asked for and loaded, otherwise the first installed of face and fallback. Characters the
+// family lacks (translated level words in other scripts) come from Windows' font fallback.
+Font MakeFont(float px, DWRITE_FONT_WEIGHT weight, const wchar_t* face, const wchar_t* fallback, bool geist) {
+    Font f;
+    if (!EnsureDWrite()) return f;
+    IDWriteFontCollection* coll = geist && g_geist ? g_geist : nullptr;
+    const wchar_t* family = coll ? L"Geist" : HasFamily(face) ? face : fallback;
+    if (SUCCEEDED(g_dw->CreateTextFormat(family, coll, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                         px, L"en-us", &f.tf)))
+        f.tf->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    return f;
+}
 
 // Grayscale coverage mask of a string, cropped to its ink bounds (the strip is alpha-blended, so no ClearType).
 struct Mask {
@@ -402,46 +447,102 @@ struct Mask {
     std::vector<BYTE> a;
 };
 
-Mask RenderMask(const std::wstring& s, HFONT font, bool darkOnLight) {
-    Mask m;
-    HDC dc = CreateCompatibleDC(nullptr);
-    HGDIOBJ of = SelectObject(dc, font);
-    SIZE sz;
-    GetTextExtentPoint32W(dc, s.c_str(), (int)s.size(), &sz);
-    TEXTMETRICW tm{};
-    GetTextMetricsW(dc, &tm);
-    int W = sz.cx + 8, H = sz.cy + 8;
-    BITMAPINFO bi{};
-    bi.bmiHeader = { sizeof(BITMAPINFOHEADER), W, -H, 1, 32, BI_RGB };
-    void* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    HGDIOBJ ob = SelectObject(dc, bmp);
-    memset(bits, darkOnLight ? 0xFF : 0x00, (size_t)W * H * 4);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, darkOnLight ? RGB(0, 0, 0) : RGB(255, 255, 255));
-    TextOutW(dc, 4, 4, s.c_str(), (int)s.size());
-    GdiFlush();
-    auto* p = static_cast<DWORD*>(bits);
-    auto cover = [&](DWORD v) -> BYTE {
-        int c = (int)((v & 0xFF) + ((v >> 8) & 0xFF) + ((v >> 16) & 0xFF)) / 3;
-        return (BYTE)(darkOnLight ? 255 - c : c);
-    };
-    int x0 = W, y0 = H, x1 = -1, y1 = -1;
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++)
-            if (cover(p[y * W + x])) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
-    if (x1 >= 0) {
-        m.w = x1 - x0 + 1;
-        m.h = y1 - y0 + 1;
-        m.base = 4 + tm.tmAscent - y0;
-        m.a.resize((size_t)m.w * m.h);
-        for (int y = 0; y < m.h; y++)
-            for (int x = 0; x < m.w; x++) m.a[y * m.w + x] = cover(p[(y0 + y) * W + x0 + x]);
+// Hands the glyph runs of a text layout to a DirectWrite bitmap target, in one colour.
+class MaskRenderer : public IDWriteTextRenderer {
+public:
+    MaskRenderer(IDWriteBitmapRenderTarget* target, COLORREF color) : target_(target), color_(color) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** p) override {
+        *p = id == __uuidof(IUnknown) || id == __uuidof(IDWritePixelSnapping) || id == __uuidof(IDWriteTextRenderer)
+                 ? this : nullptr;
+        return *p ? S_OK : E_NOINTERFACE;
     }
-    SelectObject(dc, ob);
-    SelectObject(dc, of);
-    DeleteObject(bmp);
-    DeleteDC(dc);
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE IsPixelSnappingDisabled(void*, BOOL* disabled) override {
+        *disabled = FALSE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetCurrentTransform(void*, DWRITE_MATRIX* m) override { return target_->GetCurrentTransform(m); }
+    HRESULT STDMETHODCALLTYPE GetPixelsPerDip(void*, FLOAT* ppd) override {
+        *ppd = target_->GetPixelsPerDip();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DrawGlyphRun(void*, FLOAT x, FLOAT y, DWRITE_MEASURING_MODE mode, const DWRITE_GLYPH_RUN* run,
+                                           const DWRITE_GLYPH_RUN_DESCRIPTION*, IUnknown*) override {
+        return target_->DrawGlyphRun(x, y, mode, run, g_textParams, color_, nullptr);
+    }
+    HRESULT STDMETHODCALLTYPE DrawUnderline(void*, FLOAT, FLOAT, const DWRITE_UNDERLINE*, IUnknown*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawStrikethrough(void*, FLOAT, FLOAT, const DWRITE_STRIKETHROUGH*, IUnknown*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawInlineObject(void*, FLOAT, FLOAT, IDWriteInlineObject*, BOOL, BOOL, IUnknown*) override {
+        return S_OK;
+    }
+
+private:
+    IDWriteBitmapRenderTarget* target_;
+    COLORREF color_;
+};
+
+Mask RenderMask(const std::wstring& s, const Font& font, bool darkOnLight) {
+    Mask m;
+    if (!font.tf || s.empty()) return m;
+    IDWriteTextLayout* layout = nullptr;
+    IDWriteGdiInterop* interop = nullptr;
+    IDWriteBitmapRenderTarget* target = nullptr;
+    DWRITE_TEXT_METRICS tm{};
+    DWRITE_LINE_METRICS lm{};
+    UINT32 lines = 0;
+    if (FAILED(g_dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), font.tf, 100000.0f, 100000.0f, &layout)) ||
+        FAILED(layout->GetMetrics(&tm)) || FAILED(layout->GetLineMetrics(&lm, 1, &lines)) || lines < 1) {
+        SafeRelease(layout);
+        return m;
+    }
+    // Room for ink outside the layout box (overhangs, accents), then the baseline on a whole pixel row.
+    const int pad = (int)std::ceil(font.tf->GetFontSize() / 2) + 2;
+    const int base = (int)std::ceil(lm.baseline);
+    const int W = (int)std::ceil(tm.widthIncludingTrailingWhitespace) + 2 * pad;
+    const int H = (int)std::ceil(tm.height) + 2 * pad;
+    DIBSECTION ds{};
+    if (SUCCEEDED(g_dw->GetGdiInterop(&interop)) && SUCCEEDED(interop->CreateBitmapRenderTarget(nullptr, W, H, &target)) &&
+        GetObjectW(GetCurrentObject(target->GetMemoryDC(), OBJ_BITMAP), sizeof(ds), &ds) == sizeof(ds) &&
+        ds.dsBm.bmBits && ds.dsBm.bmBitsPixel == 32) {
+        IDWriteBitmapRenderTarget1* t1 = nullptr;
+        if (SUCCEEDED(target->QueryInterface(__uuidof(IDWriteBitmapRenderTarget1), reinterpret_cast<void**>(&t1))))
+            t1->SetTextAntialiasMode(DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        SafeRelease(t1);
+        target->SetPixelsPerDip(1.0f);  // sizes are already in pixels (Px)
+        auto* bits = static_cast<BYTE*>(ds.dsBm.bmBits);
+        const int stride = ds.dsBm.bmWidthBytes;
+        // DirectWrite's bitmap is a top-down DIB. (GetObject reports a positive biHeight even for one, so the sign
+        // cannot be read from it: trusting it drew the strip upside down.)
+        auto row = [&](int y) { return reinterpret_cast<DWORD*>(bits + (size_t)y * stride); };
+        for (int y = 0; y < H; y++) memset(row(y), darkOnLight ? 0xFF : 0x00, (size_t)W * 4);
+        MaskRenderer renderer(target, darkOnLight ? RGB(0, 0, 0) : RGB(255, 255, 255));
+        layout->Draw(nullptr, &renderer, (float)pad, pad + (base - lm.baseline));
+        GdiFlush();
+        auto cover = [&](DWORD v) -> BYTE {
+            int c = (int)((v & 0xFF) + ((v >> 8) & 0xFF) + ((v >> 16) & 0xFF)) / 3;
+            return (BYTE)(darkOnLight ? 255 - c : c);
+        };
+        int x0 = W, y0 = H, x1 = -1, y1 = -1;
+        for (int y = 0; y < H; y++) {
+            const DWORD* r = row(y);
+            for (int x = 0; x < W; x++)
+                if (cover(r[x])) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+        }
+        if (x1 >= 0) {
+            m.w = x1 - x0 + 1;
+            m.h = y1 - y0 + 1;
+            m.base = pad + base - y0;
+            m.a.resize((size_t)m.w * m.h);
+            for (int y = 0; y < m.h; y++) {
+                const DWORD* r = row(y0 + y);
+                for (int x = 0; x < m.w; x++) m.a[y * m.w + x] = cover(r[x0 + x]);
+            }
+        }
+    }
+    SafeRelease(target);
+    SafeRelease(interop);
+    SafeRelease(layout);
     return m;
 }
 
@@ -467,6 +568,16 @@ struct Canvas {
             for (int i = 0; i < m.w; i++) Blend(x + i, y + j, c, m.a[j * m.w + i] * alpha / 255);
     }
 };
+
+// On a dark taskbar the text's edge coverage is squared: that is how Glide's tray reading reaches the screen
+// (Windows reads its icon's premultiplied pixels as straight alpha, so each edge pixel's opacity is multiplied
+// twice). Edges come out fainter and strokes thinner than with plain coverage, which looked bolder beside Glide
+// (Zek, 12 Dec 2026). Dark text on a light taskbar keeps plain coverage, as Glide's does there.
+Mask GlideEdges(Mask m) {
+    if (!g_light)
+        for (BYTE& a : m.a) a = (BYTE)(a * a / 255);
+    return m;
+}
 
 // Soft glow around a glyph, like a lit RGB device: the coverage mask padded by r pixels, box-blurred
 // twice and brightened so a thin icon outline still gives a visible glow.
@@ -550,11 +661,12 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
     const Rgb green = g_light ? Rgb{ 16, 124, 16 } : Rgb{ 108, 203, 95 };  // Windows "success" green: charging / full
     const Rgb orange = g_light ? Rgb{ 188, 75, 0 } : Rgb{ 255, 160, 70 };  // hardware temperature warning
     EnsureGeist();
-    HFONT tagFont = MakeFont(Px(10), FW_SEMIBOLD, L"Segoe UI Variable Text", L"Segoe UI");  // "CPU", "GPU", ...
-    HFONT icons = MakeFont(Px(16), FW_NORMAL, L"Segoe Fluent Icons", L"Segoe MDL2 Assets");
-    HFONT text = MakeFont(Px(12), FW_SEMIBOLD, L"Segoe UI Variable Text", L"Segoe UI");
-    HFONT geistTag = GeistFont(Px(10)), geistText = GeistFont(Px(12));  // null when Geist is not loaded
-    HFONT caption = MakeFont(std::max(8, Px(7)), FW_SEMIBOLD, L"Segoe UI Variable Text", L"Segoe UI");  // never under 8 px
+    const Font tagFont = MakeFont((float)Px(10), DWRITE_FONT_WEIGHT_SEMI_BOLD, L"Segoe UI Variable Text", L"Segoe UI", true);  // "CPU", "GPU", ...
+    const Font icons = MakeFont((float)Px(16), DWRITE_FONT_WEIGHT_NORMAL, L"Segoe Fluent Icons", L"Segoe MDL2 Assets", false);
+    // 12 px: Glide's own 11.5 px was tried and the larger size looked better (Zek, 12 Dec 2026).
+    const Font text = MakeFont((float)Px(12), DWRITE_FONT_WEIGHT_SEMI_BOLD, L"Segoe UI Variable Text", L"Segoe UI", true);
+    // never under 8 px
+    const Font caption = MakeFont((float)std::max(8, Px(7)), DWRITE_FONT_WEIGHT_SEMI_BOLD, L"Segoe UI Variable Text", L"Segoe UI", false);
     const int bh = std::max(2, Px(kBarHeight)), barGap = Px(kBarGap);
 
     std::vector<Piece> out;
@@ -571,7 +683,7 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
         // Hardware readings show a short tag ("CPU") instead of a glyph, a little fainter than the number.
         Piece icon = battery ? Piece{ RenderMask(std::wstring(1, Glyph(it.kind, it.bluetooth)), icons, g_light),
                                       branded ? accent : fg, a, Role::Icon }
-                             : Piece{ RenderMask(it.tag, Pick(geistTag, tagFont, it.tag), g_light), fg, a * 170 / 255,
+                             : Piece{ GlideEdges(RenderMask(it.tag, tagFont, g_light)), fg, a * 170 / 255,
                                       Role::Tag };
         if (branded && !it.dim) {
             icon.haloR = Px(3);
@@ -583,7 +695,7 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
         // Zek's fork: a battery's number stays in the text colour and an Apple-style level bar under it carries
         // the state: green while charging or full on power ("Show charging"), red when low, otherwise the text
         // colour (or the brand colour with Brand colors on). Hardware readings keep orange / red warning text.
-        Piece number{ RenderMask(t, Pick(geistText, text, t), g_light), battery ? fg : it.low ? red : it.warm ? orange : fg,
+        Piece number{ GlideEdges(RenderMask(t, text, g_light)), battery ? fg : it.low ? red : it.warm ? orange : fg,
                       a, Role::Number };
         if (battery && it.percent >= 0) {
             number.fill = it.full ? 100 : it.percent;  // the level for now; pixels once the bar's width is known
@@ -599,13 +711,7 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
     }
     // Every level bar is as wide as "100%", whatever the levels, so bars compare at a glance and the strip keeps
     // its width when a device reaches 100% (a coarse level like "Medium" may widen it).
-    int barWidth = RenderMask(L"100%", geistText ? geistText : text, g_light).w;
-    DeleteObject(icons);
-    DeleteObject(tagFont);
-    DeleteObject(text);
-    DeleteObject(caption);
-    if (geistTag) DeleteObject(geistTag);
-    if (geistText) DeleteObject(geistText);
+    int barWidth = RenderMask(L"100%", text, g_light).w;
 
     // Shared measures: the tallest icon, the deepest ascent and descent of the numbers.
     int iconH = 0, ascent = 0, descent = 0;

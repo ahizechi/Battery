@@ -1,3 +1,4 @@
+// unit: taskbar strip geometry on a hidden window; the real strip sits in Explorer's taskbar.
 // Geometry of the taskbar strip (src/widget.cpp Layout): where every icon, number and level bar lands.
 // Renders with the real fonts on a hidden window at 96 DPI; nothing is shown.
 #include "../src/widget.cpp"
@@ -66,12 +67,40 @@ int main() {
     std::ifstream file(dir + "../res/Geist-Variable.ttf", std::ios::binary);
     std::vector<char> ttf((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     assert(!ttf.empty() && LoadGeist(ttf.data(), (DWORD)ttf.size()));
-    HFONT geist = GeistFont(12);
-    assert(geist);
-    // Geist has what the strip shows in it; translated level words in other scripts fall back to Segoe.
+    const Font geist = MakeFont(12, DWRITE_FONT_WEIGHT_SEMI_BOLD, L"Segoe UI Variable Text", L"Segoe UI", true);
+    assert(geist.tf);
+    // DirectWrite picks the SemiBold named instance of the variable font.
+    IDWriteFontFamily* family = nullptr;
+    IDWriteFont* semibold = nullptr;
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    assert(SUCCEEDED(g_geist->FindFamilyName(L"Geist", &index, &exists)) && exists);
+    assert(SUCCEEDED(g_geist->GetFontFamily(index, &family)));
+    assert(SUCCEEDED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STRETCH_NORMAL,
+                                                  DWRITE_FONT_STYLE_NORMAL, &semibold)));
+    assert(semibold->GetWeight() == DWRITE_FONT_WEIGHT_SEMI_BOLD && !semibold->GetSimulations());
+    // Geist has what the strip shows in it; translated level words in other scripts come from Windows' fallback.
+    auto covers = [&](const wchar_t* s) {
+        for (; *s; s++) {
+            BOOL has = FALSE;
+            if (FAILED(semibold->HasCharacter(*s, &has)) || !has) return false;
+        }
+        return true;
+    };
     for (const wchar_t* s : { L"100%", L"0123456789%", L"×", L"CPU", L"GPU PWR", L"VRAM", L"64°", L"1.2M" })
-        assert(Covers(geist, s));
-    assert(!Covers(geist, L"高"));  // a CJK character
+        assert(covers(s));
+    assert(!covers(L"高"));  // a CJK character ...
+    assert(RenderMask(L"高", geist, false).w > 0);  // ... still drawn, from a Windows font
+    semibold->Release();
+    family->Release();
+    // Upright, not mirrored: a T's crossbar is its top row and its stem alone reaches the bottom.
+    const Mask tee = RenderMask(L"T", geist, false);
+    auto inked = [&](int y) {
+        int n = 0;
+        for (int x = 0; x < tee.w; x++) n += tee.a[y * tee.w + x] > 64;  // the crossbar's top row can be half-covered
+        return n;
+    };
+    assert(tee.h > 4 && inked(0) > 2 * inked(tee.h - 1) && std::abs(tee.base - tee.h) <= 1);
 
     // Zek's screenshot: a charging headset at 84% and a mouse at 39%, plus a full keyboard and a low pad.
     WidgetItem headset = Battery(DeviceKind::Headset, 84);
@@ -93,7 +122,9 @@ int main() {
 
     // The numbers are Geist SemiBold, like Glide's tray reading.
     const Mask geist84 = RenderMask(L"84%", geist, false);
-    assert(numbers[0]->m.w == geist84.w && numbers[0]->m.h == geist84.h && numbers[0]->m.a == geist84.a);
+    assert(numbers[0]->m.w == geist84.w && numbers[0]->m.h == geist84.h && numbers[0]->m.a == GlideEdges(geist84).a);
+    // On a dark taskbar the edges are squared, as Glide's tray icon reaches the screen: fainter, never stronger.
+    for (size_t i = 0; i < geist84.a.size(); i++) assert(numbers[0]->m.a[i] == geist84.a[i] * geist84.a[i] / 255);
     // Every bar has one width, fits the widest number ("100%") and keeps clear of it; the number is centred on it.
     const int bw = numbers[0]->barW;
     assert(bw == RenderMask(L"100%", geist, false).w);
