@@ -1,11 +1,18 @@
 # One command for a release, run on your own PC from an up-to-date `main`:
 #   powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Version 1.2.3 [-NotesFile notes.md]
-# It tags the current main, pushes the tag, waits for CI to build, test and publish the release, checks
-# SHA256SUMS.txt against the files GitHub serves, signs it with the release key (scripts\sign-release.ps1),
-# checks the signature against the key built into the app, uploads SHA256SUMS.txt.sig and, with
-# -NotesFile, sets the release notes. The key never leaves this PC.
-# Run scripts\save-release-password.ps1 once to unlock signing automatically for this Windows account.
-# -PasswordFile remains available for a legacy plaintext password file.
+# It tags the current main, pushes the tag and waits for CI to build, test and upload a draft
+# release. Then it checks SHA256SUMS.txt against the draft's files, signs it with the release key
+# (scripts\sign-release.ps1), checks the signature against the key built into the app, uploads
+# SHA256SUMS.txt.sig and, with -NotesFile, the release notes, publishes the draft
+# (scripts\release-github.ps1) and reads it back the way the app does, without signing in.
+# Installed copies never see the draft, so they never meet an unsigned release. The key never
+# leaves this PC.
+#
+# The key password comes from the password saved by scripts\save-release-password.ps1 when there
+# is one, or -PasswordFile (legacy plaintext), or it is asked for. It is never saved here.
+#
+# A failed run is safe to repeat: a tag already on this commit is kept, a finished CI draft is not
+# built again, and the draft is signed and published. A published release is never changed.
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [string]$NotesFile,
@@ -18,6 +25,7 @@ $repo = 'ahizechi/Battery'
 $tag = "v$Version"
 Import-Module (Join-Path $PSScriptRoot 'release-key.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'release-password.psm1') -Force
+. (Join-Path $PSScriptRoot 'release-github.ps1')
 
 function Step([string]$text) { Write-Host ''; Write-Host "== $text" }
 # Named Invoke-*, not Git / Gh: PowerShell finds functions before programs, so `& git` inside a function
@@ -30,9 +38,8 @@ if (-not (Test-Path -LiteralPath $KeyFile)) { throw "No release key at $KeyFile 
 if ($NotesFile -and -not (Test-Path -LiteralPath $NotesFile)) { throw "Notes file not found: $NotesFile" }
 if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw 'The GitHub CLI (gh) is needed and signed in.' }
 
-# Check signing before a tag, upload or long build. Setup is local and never publishes.
-$signingPassword = Get-ReleaseKeyPassword -KeyFile $KeyFile -PasswordFile $PasswordFile -NonInteractive
-$null = Save-ReleaseKeyPassword -KeyFile $KeyFile -Password $signingPassword
+# Unlock signing before a tag, upload or long build.
+$signingPassword = Get-ReleaseKeyPassword -KeyFile $KeyFile -PasswordFile $PasswordFile
 
 Step "Checking that main is clean and current"
 if ((Invoke-Git branch --show-current) -ne 'main') { throw 'Switch to main first.' }
@@ -40,52 +47,69 @@ if (Invoke-Git status --porcelain) { throw 'Uncommitted changes: commit or stash
 Invoke-Git fetch -q origin --tags
 $head = Invoke-Git rev-parse HEAD
 if ($head -ne (Invoke-Git rev-parse origin/main)) { throw 'Local main differs from GitHub main: pull or push first.' }
-if (Invoke-Git tag --list $tag) { throw "Tag $tag already exists." }
+$release = Get-GitHubRelease $repo $tag
+if ($release -and -not $release.IsDraft) {
+    if (@($release.Assets | Where-Object Name -eq 'SHA256SUMS.txt.sig').Count -eq 1) {
+        Write-Host "$tag is already published and signed. Nothing to do: https://github.com/$repo/releases/tag/$tag"
+        return
+    }
+    throw "$tag is published without its signature, so installed copies refuse it. Published releases are never changed: release a new version."
+}
 Write-Host "main $($head.Substring(0,7)) is clean and pushed. The release-tag build will run the tests."
 
-Step "Tagging $tag and pushing it"
-Invoke-Git tag -a $tag -m "Battery $Version"
-Invoke-Git push -q origin $tag
+Step "Tagging $tag"
+if ((Publish-ReleaseTag $root $tag $head "Battery $Version") -eq 'existing') { Write-Host "  $tag was already on this commit: finishing that release." }
 
-Step "Waiting for CI to build, test and publish the release (about 10 minutes)"
-$run = $null
-for ($i = 0; $i -lt 40 -and -not $run; $i++) {
-    Start-Sleep -Seconds 5
-    $run = (Invoke-Gh run list -R $repo -b $tag -w build -L 1 --json databaseId | ConvertFrom-Json) | Select-Object -First 1
+if ($release -and @($release.Assets | Where-Object Name -eq 'SHA256SUMS.txt').Count -eq 1) {
+    Step 'CI already uploaded the draft'
+} else {
+    Step "Waiting for CI to build, test and upload the draft (about 10 minutes)"
+    $run = $null
+    for ($i = 0; $i -lt 40 -and -not $run; $i++) {
+        Start-Sleep -Seconds 5
+        $run = (Invoke-Gh run list -R $repo -b $tag -w build -L 1 --json databaseId | ConvertFrom-Json) | Select-Object -First 1
+    }
+    if (-not $run) { throw "No CI run started for $tag." }
+    & gh run watch $run.databaseId -R $repo -i 30 --exit-status | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "The release build failed: https://github.com/$repo/actions/runs/$($run.databaseId). Nothing is public. Fix it in a new version, or re-run that build and then this script."
+    }
 }
-if (-not $run) { throw "No CI run started for $tag." }
-& gh run watch $run.databaseId -R $repo -i 30 --exit-status | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "The release build failed: https://github.com/$repo/actions/runs/$($run.databaseId)" }
 
-Step "Checking SHA256SUMS.txt against the files GitHub serves"
+Step "Checking SHA256SUMS.txt against the draft's files"
 $work = Join-Path $env:TEMP "battery-release-$Version"
 if (Test-Path $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 New-Item -ItemType Directory -Path $work | Out-Null
-Invoke-Gh release download $tag -R $repo -p SHA256SUMS.txt -D $work | Out-Null
+Invoke-Gh release download $tag -R $repo -D $work | Out-Null
+$sig = Join-Path $work 'SHA256SUMS.txt.sig'
+if (Test-Path -LiteralPath $sig) { Remove-Item -LiteralPath $sig }  # an earlier run's; signed again below
 $sums = Join-Path $work 'SHA256SUMS.txt'
-$assets = (Invoke-Gh api "repos/$repo/releases/tags/$tag" | ConvertFrom-Json).assets
+if (-not (Test-Path -LiteralPath $sums)) { throw "The draft has no SHA256SUMS.txt." }
 $listed = 0
 foreach ($line in (Get-Content -LiteralPath $sums)) {
     if ($line -notmatch '^([0-9a-fA-F]{64}) [ *](.+?)\s*$') { continue }
-    $asset = $assets | Where-Object name -eq $Matches[2]
-    if (-not $asset -or $asset.digest -ne "sha256:$($Matches[1].ToLower())") { throw "$($Matches[2]) does not match the checksum list." }
+    $file = Join-Path $work $Matches[2]
+    if (-not (Test-Path -LiteralPath $file) -or (Get-ReleaseFileHash $file) -ne $Matches[1].ToLower()) { throw "$($Matches[2]) does not match the checksum list." }
     Write-Host "  OK  $($Matches[2])"
     $listed++
 }
 if ($listed -lt 2) { throw 'SHA256SUMS.txt lists fewer files than expected.' }
 
 Step "Signing the checksum list"
-$sig = Join-Path $work 'SHA256SUMS.txt.sig'
 $signArgs = @{ Version = $Version; KeyFile = $KeyFile; SumsFile = $sums; OutFile = $sig; Yes = $true; Password = $signingPassword }
 & (Join-Path $PSScriptRoot 'sign-release.ps1') @signArgs
 $public = [regex]::Match([IO.File]::ReadAllText((Join-Path $root 'src\update_public_key.h')), '"([A-Za-z0-9+/=]{40,})"').Groups[1].Value
 $signature = [Convert]::FromBase64String((Get-Content -LiteralPath $sig -Raw).Trim())
 if (-not (Test-ReleaseSignature ([IO.File]::ReadAllBytes($sums)) $signature $public)) { throw 'The signature does not match the key built into the app.' }
 
-Step "Uploading the signature$(if ($NotesFile) { ' and the release notes' })"
-Invoke-Gh release upload $tag $sig -R $repo --clobber | Out-Null
-if ($NotesFile) { Invoke-Gh release edit $tag -R $repo --title "Battery $Version" --notes-file $NotesFile | Out-Null }
-else { Invoke-Gh release edit $tag -R $repo --title "Battery $Version" | Out-Null }
+Step "Uploading the signature$(if ($NotesFile) { ' and the release notes' }), checking the draft and publishing it"
+$files = @(Get-ChildItem -LiteralPath $work -File | ForEach-Object FullName)
+$publishArgs = @{ Repo = $repo; Tag = $tag; Title = "Battery $Version"; Files = $files; Upload = @($sig); VerifyTag = $true }
+if ($NotesFile) { $publishArgs.NotesFile = $NotesFile }
+Publish-GitHubRelease @publishArgs
+
+Step 'Reading the release back as the app does (no sign-in)'
+Test-PublicRelease -Repo $repo -Tag $tag -Files $files
 Remove-Item -LiteralPath $work -Recurse -Force
 
 Write-Host ''

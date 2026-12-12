@@ -77,8 +77,10 @@ jobs:
         with:
           name: BatteryHub
           path: dist
+      # A draft: installed copies never see it. scripts\release.ps1 signs it and publishes it.
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
+          draft: true
           files: dist/*
           append_body: true
           body: |

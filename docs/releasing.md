@@ -20,62 +20,54 @@ powershell -ExecutionPolicy Bypass -File scripts\new-release-key.ps1
 
 ## Every release: one command
 
-Once on each Windows account used to sign releases, save the existing key password:
-
-```
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\save-release-password.ps1
-```
-
-The password is checked against the existing key, then saved beside it as
-`release-key.wbk.dpapi`, encrypted by Windows for the current account. Future releases
-unlock it automatically. The password is never stored as plaintext by this setup.
-Keep the original `.wbk` key and its password for recovery on another Windows account
-or PC. Programs running as your account can use the saved credential to sign releases.
-Remove the `.dpapi` file to stop remembering the password, or run the setup with
-`-Replace` to enter it again. The original key file is preserved.
-
 From an up-to-date, clean `main`:
 
 ```
 powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Version 1.2.3 [-NotesFile notes.md]
 ```
 
-It checks that signing is configured before creating a tag, then tags `main`, pushes
-the tag, waits for CI to build, test and publish the release (about 10
-minutes), checks `SHA256SUMS.txt` against the SHA-256 GitHub reports for each file, signs it, checks the
-signature against the key in `src\update_public_key.h`, uploads `SHA256SUMS.txt.sig` and sets the title
-(and, with `-NotesFile`, the notes). The version comes from the tag; no file needs a version bump.
+1. It unlocks the key first: with the password saved for this Windows account if there is one
+   (`release-key.wbk.dpapi`), otherwise it asks for it. It never saves the password.
+2. It tags `main` and pushes the tag. CI builds, tests and uploads the setup, the portable zip and
+   `SHA256SUMS.txt` to a **draft** release (about 10 minutes). The app never sees drafts.
+3. It downloads the draft, checks every file against `SHA256SUMS.txt`, signs the list, checks the
+   signature against the key in `src\update_public_key.h` and uploads `SHA256SUMS.txt.sig` (and,
+   with `-NotesFile`, the notes).
+4. It checks the draft holds exactly those files, that no newer release came out meanwhile, then
+   publishes it and reads it back the way the app does, without signing in.
+
+So users never see a release without its signature. If anything fails the release stays a draft:
+run the same command again. A tag already on this commit is kept and a finished CI draft is not
+built again. A published release is never changed; a broken one is fixed by the next version. The
+version comes from the tag; no file needs a version bump.
 
 Standard release builds run on GitHub when a version tag is pushed. They can remain
 hosted because this source repository is public. An extra build on every ordinary
 push or pull request is unnecessary for this release command.
 
-`-PasswordFile` still accepts an existing plaintext password file for compatibility.
-New setup should use the Windows-protected store above. An unreadable saved credential
-fails before tagging and tells you how to run setup again.
+Optional: to skip typing the password on this Windows account, save it once with
+`scripts\save-release-password.ps1` (encrypted by Windows for this account; any program running
+as you can then use it to sign). Delete `release-key.wbk.dpapi` to go back to being asked. Keep the
+password in a password manager either way. `-PasswordFile` still accepts an old plaintext file.
 
 ## Every release: by hand
 
 The same steps, if the script cannot be used:
 
-1. Push a version tag (`git tag v1.2.3 && git push origin v1.2.3`). CI builds the setup, the
-   portable zip and `SHA256SUMS.txt`, and publishes the release.
-2. Sign the checksum list:
+1. Push a version tag (`git tag -a v1.2.3 -m "Battery 1.2.3" && git push origin v1.2.3`). CI
+   builds the setup, the portable zip and `SHA256SUMS.txt` into a draft release.
+2. Download `SHA256SUMS.txt` from the draft (`gh release download v1.2.3 -p SHA256SUMS.txt`) and
+   sign it:
 
    ```
-   powershell -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -Version 1.2.3
+   powershell -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -Version 1.2.3 -SumsFile SHA256SUMS.txt
    ```
 
-   It downloads `SHA256SUMS.txt` from the release, shows it, asks you to confirm, uses the
-   saved key password and writes `SHA256SUMS.txt.sig`. On an account without a saved
-   password it asks once and remembers it after a successful signature. If you have the same files in `dist\` (a local build of
-   that version), it shows whether they match.
-3. Upload `SHA256SUMS.txt.sig` to the release (the script opens the edit page). From then on the app
-   offers **Download and install**. Before that it shows the update but only links to the release page.
+   It shows the list, asks you to confirm and writes `SHA256SUMS.txt.sig`.
+3. Upload `SHA256SUMS.txt.sig` to the draft, then publish it.
 
-Only sign a list for a release you published yourself. The signature says "these exact files are the
+Only sign a list for a release you built yourself. The signature says "these exact files are the
 release", so signing is the step where a malicious upload would be caught.
-
 ## Changing the key
 
 Run `new-release-key.ps1` with a new `-KeyFile`: it adds the new public key next to the old one in

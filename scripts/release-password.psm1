@@ -48,7 +48,7 @@ function Get-ReleaseKeyPassword {
     if ($NonInteractive) {
         throw 'No saved signing password. Run scripts\save-release-password.ps1 once before releasing.'
     }
-    return Read-Host 'Key password (saved for future releases under this Windows account)' -AsSecureString
+    return Read-Host 'Release key password' -AsSecureString
 }
 
 function Save-ReleaseKeyPassword {

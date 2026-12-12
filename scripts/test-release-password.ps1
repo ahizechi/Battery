@@ -1,3 +1,4 @@
+# unit: release key modules with disposable keys; release.ps1 needs Zek's real key.
 # Real Windows DPAPI/CNG checks against disposable keys and local checksum lists.
 param()
 Set-StrictMode -Version Latest
@@ -43,11 +44,17 @@ $ErrorActionPreference = 'Stop'
 function gh { }
 function git.exe { [IO.File]::WriteAllText($Marker, 'git called'); throw 'Git must not run before signing is configured.' }
 function gh.exe { [IO.File]::WriteAllText($Marker, 'gh called'); throw 'GitHub must not run before signing is configured.' }
+# No saved password: release.ps1 must ask for it, masked, before anything else.
+function global:Read-Host {
+    param([string]$Prompt, [switch]$AsSecureString)
+    if (-not $AsSecureString) { throw 'Release asked for the password unmasked.' }
+    throw 'fixture: asked for the password'
+}
 try {
     & (Join-Path $ScriptsRoot 'release.ps1') -Version 9.8.7 -KeyFile $KeyFile -PasswordFile ($KeyFile + '.missing-pass')
-    throw 'Release accepted missing signing credentials.'
+    throw 'Release went on without a signing password.'
 } catch {
-    if ($_.Exception.Message -notlike '*No saved signing password*') { throw }
+    if ($_.Exception.Message -notlike '*fixture: asked for the password*') { throw }
 }
 if (Test-Path -LiteralPath $Marker) { throw 'Release touched Git or GitHub before checking signing.' }
 '@ | Set-Content -LiteralPath $preflight -Encoding UTF8

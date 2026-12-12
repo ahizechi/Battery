@@ -1,8 +1,8 @@
-# Signs a release's SHA256SUMS.txt with your release key, after CI has published the release:
-#   powershell -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -Version 1.2.3
-# It downloads SHA256SUMS.txt from the release, shows it, signs it after you confirm, and writes
-# SHA256SUMS.txt.sig. Upload that file to the release (the script opens the page). Until then the app
-# shows the update but does not offer to install it.
+# Signs a release's SHA256SUMS.txt with your release key. scripts\release.ps1 runs it on the CI draft;
+# on its own it signs a local list or one from a published release:
+#   powershell -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -Version 1.2.3 [-SumsFile SHA256SUMS.txt]
+# It shows the list, signs it after you confirm and writes SHA256SUMS.txt.sig. It never saves the password
+# (scripts\save-release-password.ps1 does that).
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [string]$KeyFile = (Join-Path $env:USERPROFILE '.wirelessbattery\release-key.wbk'),
@@ -64,7 +64,6 @@ $publicText = Get-PublicKeyText $key
 $key.Dispose()
 
 if (-not (Test-ReleaseSignature $data $signature $publicText)) { throw 'The new signature did not verify. Nothing was written.' }
-$null = Save-ReleaseKeyPassword -KeyFile $KeyFile -Password $Password
 $header = [IO.File]::ReadAllText((Join-Path $root 'src\update_public_key.h'))
 if ($header -notmatch [regex]::Escape($publicText)) {
     Write-Warning 'This key is not in src\update_public_key.h: builds from this repository will not accept the signature.'
