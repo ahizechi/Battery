@@ -1,3 +1,4 @@
+// unit: protocol parsing over captured reports; the devices are reached only through HID or Bluetooth.
 #include "../src/drivers/rapoo_protocol.h"
 
 #include <cassert>

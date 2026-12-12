@@ -1,3 +1,4 @@
+// unit: GPU counter instance names constructed by the test, not read from this PC.
 #include "../src/hardware_model.h"
 #include <cassert>
 #include <cstdio>

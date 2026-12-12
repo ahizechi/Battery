@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Production Jabra GNP poller with a simulated HID transport: a GNP device that answers per address,
 // like a headset on its USB cable (08) or behind a Link dongle (04).
 #include "../src/drivers/drivers.h"

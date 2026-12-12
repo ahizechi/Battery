@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Production MAONO poller with a simulated HID transport (no hardware required).
 #include "../src/drivers/drivers.h"
 

@@ -1,3 +1,4 @@
+// unit: release selection over constructed GitHub responses; the app reads only the live GitHub API.
 #include "../src/update_core.h"
 #include <cassert>
 #include <cstdio>

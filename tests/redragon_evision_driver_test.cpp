@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Production Redragon (Evision) poller with a simulated HID transport; the request and reply bytes are the ones
 // captured from the vendor software talking to a K1NG M999 on its 320F:226F receiver (battery shown: 97 %).
 #include "../src/drivers/drivers.h"

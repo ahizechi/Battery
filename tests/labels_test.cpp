@@ -1,3 +1,4 @@
+// unit: taskbar caption rules over synthetic devices; the tray app shows only plugged-in ones.
 // Checks the short captions used to tell apart devices of the same kind in the taskbar widget.
 #include <cstdio>
 

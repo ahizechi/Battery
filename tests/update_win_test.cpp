@@ -1,3 +1,4 @@
+// unit: WinHTTP options and failures injected; the app reads only the live GitHub API.
 #include "../src/update_core.h"
 #include "../src/update_win.h"
 #include "../src/update_apply.h"

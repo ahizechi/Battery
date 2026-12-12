@@ -1,3 +1,4 @@
+// unit: taskbar registry combinations constructed by the test.
 // The Widgets (weather) button search: only when the button can sit next to the notification area.
 #include "../src/widget_rules.h"
 

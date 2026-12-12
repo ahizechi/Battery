@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // AULA SC580 part of the production AULA poller with a simulated HID transport. Replies captured from an
 // SC580 (firmware 1.6.01) on its 089D:062F receiver and 088D:062E cable.
 #include "../src/drivers/drivers.h"

@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Regression tests for HyperX Cloud Flight S (0951:16EA/16EB), issue #348.
 // The production HyperX driver is linked unchanged against a scripted HID transport.
 // No physical headset is required.

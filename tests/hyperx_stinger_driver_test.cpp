@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Exercise the Stinger Core driver with scripted feature reports, without accessing hardware.
 #include "../src/drivers/drivers.h"
 

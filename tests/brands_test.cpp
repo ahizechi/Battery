@@ -1,3 +1,4 @@
+// unit: brand recognition over synthetic devices; the tray app shows only plugged-in ones.
 // Brand recognition: driver key, vendor id, name, and the look-alikes that must stay plain.
 #include <cstdio>
 

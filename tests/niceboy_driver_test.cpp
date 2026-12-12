@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Production Niceboy MW400 poller with a simulated HID transport; replies captured from an MW400
 // on its 248A:FA02 receiver.
 #include "../src/drivers/drivers.h"

@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Exercise the real Aerox/Prime driver with a simulated HID transport; no hardware writes.
 #include "../src/drivers/drivers.h"
 

@@ -1,3 +1,4 @@
+// unit: alert policy; the tray app needs real devices to raise alerts.
 // Standalone portable policy tests; no real wireless device required.
 #include "../src/alert_rules.h"
 

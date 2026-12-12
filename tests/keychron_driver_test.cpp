@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Exercise the Keychron mouse driver with a simulated HID transport; no hardware access.
 #include "../src/drivers/drivers.h"
 

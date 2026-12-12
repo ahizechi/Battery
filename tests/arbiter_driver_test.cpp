@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Simulated HID transport exercising PollArbiter alongside PollLamzu on shared vendor id 373E.
 #include "../src/drivers/drivers.h"
 

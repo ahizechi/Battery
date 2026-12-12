@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Production Alienware AW920H poller with a simulated HID transport; replies captured from an AW920H
 // on its 413C:A515 dongle (and seen in Alienware Command Center's packet log).
 #include "../src/drivers/drivers.h"

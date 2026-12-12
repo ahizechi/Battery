@@ -1,3 +1,4 @@
+// unit: Bluetooth deduplication over synthetic container IDs; real ones need paired controllers.
 // Test the exact Bluetooth deduplication logic used by PollBluetooth with synthetic
 // Windows device-container IDs. No Xbox controllers or Win32 API mocking required.
 #include "../src/drivers/bluetooth_identity.h"

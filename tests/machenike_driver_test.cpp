@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Production poller with a simulated HID transport; fixtures captured from an L7 Arctic.
 #include "../src/drivers/drivers.h"
 

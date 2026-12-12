@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Exercise the Cherry XTRFY 1K Mouse Receiver driver with simulated replies; no hardware access.
 #include "../src/drivers/drivers.h"
 

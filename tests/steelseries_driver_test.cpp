@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Exercise the real driver with a simulated transport; no hardware commands are sent.
 #include "../src/drivers/drivers.h"
 

@@ -1,3 +1,4 @@
+// unit: the --json formatter over synthetic devices; the real command lists only plugged-in ones.
 // Tests for the shared --json formatter (no hardware needed).
 // Run with: make -f linux/Makefile.linux test
 #include "../src/json_output.h"
