@@ -67,7 +67,7 @@ int main() {
     std::ifstream file(dir + "../res/Geist-Variable.ttf", std::ios::binary);
     std::vector<char> ttf((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     assert(!ttf.empty() && LoadGeist(ttf.data(), (DWORD)ttf.size()));
-    const Font geist = MakeFont(12, DWRITE_FONT_WEIGHT_SEMI_BOLD, L"Segoe UI Variable Text", L"Segoe UI", true);
+    const Font geist = MakeFont(14, DWRITE_FONT_WEIGHT_SEMI_BOLD, L"Segoe UI Variable Text", L"Segoe UI", true);
     assert(geist.tf);
     // DirectWrite picks the SemiBold named instance of the variable font.
     IDWriteFontFamily* family = nullptr;
@@ -125,27 +125,60 @@ int main() {
     assert(numbers[0]->m.w == geist84.w && numbers[0]->m.h == geist84.h && numbers[0]->m.a == GlideEdges(geist84).a);
     // On a dark taskbar the edges are squared, as Glide's tray icon reaches the screen: fainter, never stronger.
     for (size_t i = 0; i < geist84.a.size(); i++) assert(numbers[0]->m.a[i] == geist84.a[i] * geist84.a[i] / 255);
-    // Every bar has one width, fits the widest number ("100%") and keeps clear of it; the number is centred on it.
+    // Every bar has one width whatever the levels, so levels compare at a glance. In the row it runs under the icon
+    // and the number together (a bar under the number alone left the icon hanging beside it; Zek, 13 Dec 2026): an
+    // icon column as wide as the widest icon, the 6 px gap, and a two-digit reading ("88%"; as wide as "100%" bars
+    // looked too long, Zek 12 Dec 2026). Each icon is centred in its column; the number starts after the gap.
+    const int w88 = RenderMask(L"88%", geist, false).w;
+    int iconCol = 0;
+    for (auto* ic : icons) iconCol = std::max(iconCol, ic->m.w);
     const int bw = numbers[0]->barW;
-    assert(bw == RenderMask(L"100%", geist, false).w);
-    for (auto* n : numbers) {
-        assert(n->barW == bw && n->barW >= n->m.w);
-        assert(std::abs((2 * n->x + n->m.w) - (2 * n->barX + n->barW)) <= 1);
-        assert(n->barH >= 2 && n->barY >= Bottom(*n) + 4);
-        assert(n->barY - Baseline(*n) == 5);  // 3 px looked cramped (Zek, 26 Nov 2026)
+    assert(bw == iconCol + 6 + w88);
+    for (size_t i = 0; i < numbers.size(); i++) {
+        const Piece* n = numbers[i];
+        assert(n->barW == bw);
+        assert(std::abs((2 * icons[i]->x + icons[i]->m.w) - (2 * n->barX + iconCol)) <= 1);  // icon centred over the bar's start
+        assert(n->x == n->barX + iconCol + 6);
+        assert(n->barH >= 3 && n->barY >= Bottom(*n) + 5);  // clear of the "%" even where it dips under the baseline
+        assert(n->barY - Baseline(*n) == 6);  // 4 sat too close to the digits (Zek, 13 Dec 2026)
     }
     // The bar width does not depend on the levels shown, so the strip keeps its width when a device reaches 100%.
     g_items = { mouse };
-    assert(Find(Layout(1200, 48, W, H), Role::Number)[0]->barW == bw);
+    {
+        auto alone = Layout(1200, 48, W, H);
+        assert(Find(alone, Role::Number)[0]->barW == Find(alone, Role::Icon)[0]->m.w + 6 + w88);
+    }
     g_items = { headset, mouse, keyboard, pad };
     pieces = Layout(1200, 48, W, H);
     icons = Find(pieces, Role::Icon);
     numbers = Find(pieces, Role::Number);
-    // The icon and the number are both centred on the taskbar's midline (to the pixel); the bar hangs below.
+    // The digits and the icons are centred on the taskbar's midline, the tray's own line, with the bar below
+    // (centring number and bar together lifted the numbers above the tray's line: "looks off", Zek 13 Dec 2026).
     for (size_t i = 0; i < icons.size(); i++) {
-        assert(std::abs(Centre2(icons[i]->y, Bottom(*icons[i])) - H) <= 1);
         assert(std::abs(Centre2(numbers[i]->y, Baseline(*numbers[i])) - H) <= 1);
+        assert(std::abs(Centre2(icons[i]->y, Bottom(*icons[i])) - H) <= 1);
+        assert(numbers[i]->barY + numbers[i]->barH <= H - 8);
         assert(Baseline(*numbers[i]) == Baseline(*numbers[0]));  // one baseline
+    }
+    // Devices draw the strip's own 16 px icons, 13 to 16 px of ink across their longer side like the tray's icons
+    // (the keyboard and pad are wide and short), every one at least two thirds as tall as the digits.
+    for (auto* ic : icons) {
+        const int side = std::max(ic->m.w, ic->m.h);
+        assert(side >= 13 && side <= 16 && ic->m.h * 3 >= numbers[0]->m.base * 2);
+    }
+    assert(icons[0]->m.a == IconMask(panel_icons::Headset, 16).a);
+    // Straight strokes land on whole pixels: across the ear cups the four sides are fully covered columns and
+    // nothing in that row is half-covered.
+    {
+        const Mask& hs = icons[0]->m;
+        const int y = hs.h - 3;
+        int full = 0, part = 0;
+        for (int x = 0; x < hs.w; x++) {
+            const BYTE v = hs.a[y * hs.w + x];
+            full += v == 255;
+            part += v > 0 && v < 255;
+        }
+        assert(full == 4 && part == 0);
     }
     // Left to right: icon, then its number with room between, then a wider gap before the next device.
     for (size_t i = 0; i < icons.size(); i++) {
@@ -194,7 +227,7 @@ int main() {
     CheckInside(pieces, W, H);
     for (size_t i = 0; i < 2; i++) {
         assert(Bottom(*icons[i]) <= numbers[i]->y && numbers[i]->barY >= Bottom(*numbers[i]));
-        assert(numbers[i]->barW == bw);
+        assert(numbers[i]->barW == w88);  // stacked: the bar sits under the number alone
     }
     g_stacked = false;
 
