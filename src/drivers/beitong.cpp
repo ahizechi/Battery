@@ -20,6 +20,8 @@
 // The KP40D receiver has not been tested on real hardware.
 #include "drivers.h"
 
+#include <algorithm>
+
 namespace {
 
 const USHORT kVid = 0x20BC;
@@ -39,11 +41,17 @@ BYTE Dec(BYTE x) {
 
 const USHORT kKp20Dongle = 0x5128;
 const USHORT kKp40dDongle = 0x515C;
+// BTP-KP70A on its "BTP-KP70A XINPUT DONGLE": the same request and reply, but in plain text (no cipher).
+// Measured on a KP70 by a user (as-shipped firmware, Windows 11); the
+// channel is also described in a KP70 write-up (nekotail.moe, "betop-kp70-nte-protocol"). While the dongle
+// starts up it shows as 20DD:5130, which does not answer and is left alone.
+const USHORT kKp70Dongle = 0x5130;
 
 const wchar_t* ReceiverName(USHORT pid) {
     switch (pid) {
     case kKp20Dongle: return L"BEITONG KP20";
     case kKp40dDongle: return L"BEITONG KP40D";
+    case kKp70Dongle: return L"BEITONG KP70";
     default: return nullptr;
     }
 }
@@ -59,17 +67,20 @@ void PollBeitong(PollContext& ctx) {
              })) {
             HidDev d;
             if (!d.Open(*c)) continue;
+            const bool plain = pid == kKp70Dongle;
+            auto dec = [plain](BYTE x) { return plain ? x : Dec(x); };
             d.Flush();
-            if (!d.Write({ kReportId, Enc(kGetBaseInfo) })) continue;
+            if (!d.Write({ kReportId, plain ? kGetBaseInfo : Enc(kGetBaseInfo) })) continue;
             std::vector<BYTE> r;
             bool found = false;
             ULONGLONG end = GetTickCount64() + 800;
             while (!found && (LONGLONG)end - (LONGLONG)GetTickCount64() > 0) {
                 if (d.Read(r, 200) < 5) continue;
-                found = r[0] == kReportId && Dec(r[1]) == kGetBaseInfo;
+                found = r[0] == kReportId && dec(r[1]) == kGetBaseInfo &&
+                        (!plain || std::any_of(r.begin() + 2, r.end(), [](BYTE b) { return b != 0; }));  // not our request read back
             }
             if (!found) continue;
-            BYTE level = Dec(r[2]);
+            BYTE level = dec(r[2]);
             if (level > 100) continue;
             DeviceStatus s;
             s.key = L"beitong:" + Hex4(pid);
@@ -77,8 +88,8 @@ void PollBeitong(PollContext& ctx) {
             s.kind = DeviceKind::Gamepad;
             s.via = L"2.4 GHz receiver";
             s.percent = level;
-            BYTE charge = Dec(r[4]);
-            if (pid == kKp40dDongle) charge &= 0x0F;  // kp40d.js masks the state to its low nibble
+            BYTE charge = dec(r[4]);
+            if (pid == kKp40dDongle || plain) charge &= 0x0F;  // kp40d.js masks the state to its low nibble
             s.charging = charge == 1;
             ctx.Add(s, vid, pid);
             break;

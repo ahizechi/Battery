@@ -1,7 +1,9 @@
 // NZXT Lift Elite Wireless on its dongle (1E71:2101) or USB cable (1E71:2129), without NZXT CAM.
 // Ported from HaloBattery (github.com/HeyOkay/HaloBattery, providers/nzxt.py, MIT; confirmed there on the
 // reporter's mouse), which decoded it from USB captures of NZXT CAM 4.76.5.
-// 64-byte reports on the vendor collection FFCA:0001:
+// 64-byte reports on the vendor collection FFCA:0001. 4E is the report id, so the request is 64 bytes in
+// all (HaloBattery writes exactly these 64); a 65-byte [00][4E ...] buffer is cut to 64 bytes with report id
+// 00, which the mouse rejects (as in HaloBattery issue #148). Only an unnumbered 65-byte collection gets 00.
 //   request: 4E 02 81 00 B0 00 ...   (02 = the mouse, 81 = read a property, B0 = telemetry)
 //   reply:   4E 02 97 ...; bytes 17-18 = percent (little endian), bytes 8-9 = cell mV (big endian),
 //            byte 22 bit 0 = on the charging cable. The dongle first acks with 4E E5, which is skipped.
@@ -16,11 +18,9 @@ bool ReadTelemetry(const HidColl& c, int& percent, int& mv, bool& charging) {
     HidDev d;
     if (!d.Open(c)) return false;
     d.Flush();
-    std::vector<BYTE> req(65, 0);  // report id 0, then the 64-byte packet
-    req[1] = 0x4E;
-    req[2] = 0x02;
-    req[3] = 0x81;
-    req[5] = 0xB0;
+    std::vector<BYTE> req = { 0x4E, 0x02, 0x81, 0x00, 0xB0 };  // report 4E, zero-padded to the report length
+    if (c.outLen() == 65) req.insert(req.begin(), 0x00);       // unnumbered collection: report id 0 first
+    req.resize(c.outLen() == 65 ? 65 : 64, 0);
     if (!d.Write(req)) return false;
     std::vector<BYTE> r;
     for (int i = 0; i < 10; i++) {

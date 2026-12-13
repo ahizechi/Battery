@@ -13,12 +13,16 @@ struct Model {
     BYTE reportId;                      // output report ID for commands (0 = unnumbered)
     BYTE ids[6];                        // model IDs accepted from the info reply (data[5]); 0 = unused
     const wchar_t* name;
+    int step = 20, maxLevel = 5;        // percent per level step, highest step
 };
 
 // Vader 5 Pro uses unnumbered output reports; Apex 5 uses report 03 (SDL FLYDIGI_V2_CMD_REPORT_ID).
 const Model kModels[] = {
     { 0x2401, 0x00, { 130 }, L"Flydigi Vader 5 Pro" },
     { 0x2501, 0x03, { 128, 129, 133, 134, 135 }, L"Flydigi Apex 5" },
+    // Apex 6 / Apex 6 Pro (2502; model ids 149, 150, 152 Phantom Blade Zero): unnumbered output reports, level
+    // 0..10 in tens of percent (SDL's USB_PRODUCT_FLYDIGI_V2_APEX6).
+    { 0x2502, 0x00, { 149, 150, 152 }, L"Flydigi Apex 6", 10, 10 },
 };
 
 bool Reply(HidDev& d, BYTE command, std::vector<BYTE>& reply) {
@@ -56,15 +60,16 @@ void PollModel(PollContext& ctx, const Model& m) {
         if (r.size() < 12 || !KnownId(m, r[5])) continue;  // confirmed model identity
         const int level = r[11] & 0x0F;
         const int state = r[11] >> 4;
-        if (state > 2 || level > 5) continue;
+        if (state > 2 || level > m.maxLevel) continue;
         const int connection = r[6];
         if (modern ? (connection > 1) : (connection != 1 && connection != 2)) continue;
         DeviceStatus s;
         s.key = ctx.StableKey(L"flydigi:" + Hex4(m.pid));
-        s.name = m.name;
+        s.name = m.pid == 0x2502 && r[5] != 149 ? L"Flydigi Apex 6 Pro" : m.name;
         s.kind = DeviceKind::Gamepad;
         s.via = connection == (modern ? 1 : 2) ? L"2.4 GHz receiver" : L"USB cable";
-        s.percent = state == 2 ? 100 : level * 20;
+        s.percent = state == 2 ? 100 : level * m.step;
+        s.full = state == 2;
         s.charging = state == 1;
         ctx.Add(s, kVid, m.pid);
     }

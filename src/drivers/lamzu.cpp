@@ -8,6 +8,7 @@
 // Model ids from lamzu.net/Config/env-models.json. Several newer models share one dongle id, so those
 // dongles get a generic name.
 #include "drivers.h"
+#include "family_readers.h"
 
 namespace {
 
@@ -56,25 +57,34 @@ bool IsCable(USHORT vid, USHORT pid) {
 
 }  // namespace
 
+bool DriverCoreRead(HidDev& d, int& percent, bool& charging) {
+    std::vector<BYTE> req(65, 0);  // [0] = report id 0
+    req[3] = 0x02;
+    req[4] = 0x02;
+    req[6] = 0x83;
+    if (!d.SetFeature(req)) return false;
+    Sleep(100);
+    std::vector<BYTE> r;
+    if (!d.GetFeature(0x00, r) || r.size() < 10) return false;
+    int chg, pct;
+    if (r[1] == 0xA1 && r[4] == 0x02 && r[6] == 0x83) { chg = r[7]; pct = r[8]; }
+    else if (r[0] == 0xA1 && r[3] == 0x02 && r[5] == 0x83) { chg = r[6]; pct = r[7]; }
+    else return false;
+    if (pct > 100) return false;
+    percent = pct;
+    charging = chg == 1;
+    return true;
+}
+
 void PollLamzu(PollContext& ctx) {
     for (USHORT vendor : { (USHORT)0x373E, (USHORT)0x37B0 }) {
         for (auto [vid, pid] : ctx.Products(vendor)) {
             for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) { return c.featLen() == 65; })) {
                 HidDev d;
                 if (!d.OpenFeatureOnly(*c)) continue;
-                std::vector<BYTE> req(65, 0);  // [0] = report id 0
-                req[3] = 0x02;
-                req[4] = 0x02;
-                req[6] = 0x83;
-                if (!d.SetFeature(req)) continue;
-                Sleep(100);
-                std::vector<BYTE> r;
-                if (!d.GetFeature(0x00, r) || r.size() < 10) continue;
-                int chg, pct;
-                if (r[1] == 0xA1 && r[4] == 0x02 && r[6] == 0x83) { chg = r[7]; pct = r[8]; }
-                else if (r[0] == 0xA1 && r[3] == 0x02 && r[5] == 0x83) { chg = r[6]; pct = r[7]; }
-                else continue;
-                if (pct > 100) continue;
+                int pct;
+                bool charging;
+                if (!DriverCoreRead(d, pct, charging)) continue;
                 DeviceStatus s;
                 s.key = L"lamzu:" + Hex4(vid) + L":" + Hex4(pid);
                 const wchar_t* name = ModelName(vid, pid);
@@ -84,7 +94,7 @@ void PollLamzu(PollContext& ctx) {
                 s.via = cable ? L"USB cable" : L"2.4 GHz receiver";
                 s.connected = pct > 0 || cable;  // 0 from a dongle = mouse off or out of range
                 if (pct > 0) s.percent = pct;
-                s.charging = chg == 1;
+                s.charging = charging;
                 ctx.Add(s, vid, pid);
                 break;
             }

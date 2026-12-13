@@ -6,6 +6,7 @@
 // Checksum is the low byte of the sum of bytes 4..63. Value: bit 7 charging,
 // bits 0..6 percentage (WH80 reports in 10% steps). Bluetooth/receiver untested.
 #include "drivers.h"
+#include "family_readers.h"
 
 namespace {
 bool BatteryReply(const std::vector<BYTE>& r, int& percent, bool& charging) {
@@ -19,6 +20,22 @@ bool BatteryReply(const std::vector<BYTE>& r, int& percent, bool& charging) {
     return true;
 }
 }  // namespace
+
+// The NuPhyIO getBatteryState query, for any product on the same 0001:0000 65/65 collection (the
+// Kick75 IO dongle 19F5:2620 exposes it on interface 3).
+bool NuphyQueryBattery(const HidColl& collection, int& percent, bool& charging) {
+    HidDev device;
+    if (!device.Open(collection)) return false;
+    device.Flush();
+    if (!device.Write({ 0, 0x55, 0x05, 0, 0x21, 1, 0x20, 0, 0 }, 400)) return false;
+    const ULONGLONG deadline = GetTickCount64() + 400;
+    for (;;) {
+        int left = (int)((LONGLONG)deadline - (LONGLONG)GetTickCount64());
+        std::vector<BYTE> reply;
+        if (left <= 0 || device.Read(reply, left) < 0) return false;
+        if (BatteryReply(reply, percent, charging)) return true;
+    }
+}
 
 void PollNuphy(PollContext& ctx) {
     constexpr USHORT vid = 0x19F5, pid = 0xA011;

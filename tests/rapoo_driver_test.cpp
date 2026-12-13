@@ -35,6 +35,11 @@ bool HidDev::Open(const HidColl& c) {
     return true;
 }
 void HidDev::Close() { h_ = INVALID_HANDLE_VALUE; }
+// The VT3SE query (feature report out, input report back) is not exercised here: no 189F collection.
+bool HidDev::OpenReadOnly(const HidColl& c) { return Open(c); }
+bool HidDev::OpenFeatureOnly(const HidColl& c) { return Open(c); }
+void HidDev::Flush() {}
+bool HidDev::SetFeature(const std::vector<BYTE>&) { return false; }
 int HidDev::Read(std::vector<BYTE>& out, int timeoutMs) {
     assert(timeoutMs > 0 && timeoutMs <= 5000);
     auto& queue = reports[c_.path];
@@ -188,7 +193,15 @@ int main() {
     assert(ctx.out[0].name == L"Rapoo VT3 Max (Gen 2)" && ctx.out[0].percent == 25);
     assert(!ctx.out[0].charging && ctx.out[0].via == L"2.4 GHz receiver");
     assert(ctx.IsClaimed(0x24AE, 0x1417));
-    // The 13-byte length is only accepted on 1417.
+    // The Rapoo Gaming Device 24AE:1214 has the same 13-byte layout: own key, generic name.
+    ctx = {};
+    ctx.colls = { Collection(0x1214, L"rapoo-1214", 13) };
+    reports = { { L"rapoo-1214", { { 0x07, 0x20, 0x03, 0x20, 0x03, 0x20, 0x03, 0x01,
+                                     0x3C, 0x00, 0x04, 0x84, 0x00 } } } };
+    PollRapoo(ctx);
+    assert(ctx.out.size() == 1 && ctx.out[0].key == L"rapoo:1214");
+    assert(ctx.out[0].name == L"Rapoo wireless mouse" && ctx.out[0].percent == 60);
+    // The 13-byte length is only accepted on 1417 and 1214.
     opens = 0;
     ctx = {};
     ctx.colls = { Collection(0x1414, L"other-13", 13) };

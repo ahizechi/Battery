@@ -8,6 +8,7 @@
 // MIT, itself based on G-Helper) and github.com/1gcat/BatteryTool.
 #include "drivers.h"
 
+#include <map>
 #include <set>
 
 #include <cwctype>
@@ -34,6 +35,7 @@ const Model kModels[] = {
     { 0x1A85, L"ROG Azoth", KB, 2, 2, L"col02", 6, 1 },
     { 0x1A85, L"ROG Azoth", KB, 0, 1, nullptr, 6, 1 },
     { 0x1A83, L"ROG Azoth", KB, 0, 1, nullptr, 6, 1 },
+    { 0x1C10, L"ROG Azoth 96 HE", KB, 0, 1, nullptr, 6, 1 },
     { 0x1B42, L"ROG Azoth Extreme", KB, 2, 2, L"col02", 6, 1 },
     { 0x1B3F, L"ROG Azoth Extreme", KB, 0, 1, nullptr, 6, 1 },
     { 0x1CF1, L"ROG Azoth Extreme SE", KB, 2, 2, L"col02", 6, 1 },
@@ -95,6 +97,14 @@ const Model kModels[] = {
     { 0x1949, L"ROG Strix Impact II Wireless", MS, 0, 0, nullptr, 5, 25 },
     { 0x1947, L"ROG Strix Impact II Wireless", MS, 0, 0, nullptr, 5, 25 },
     { 0x1AD7, L"ROG Strix Impact III Wireless", MS, 3, 2, L"col03", 5, 1 },
+    // TUF / TX mice from G-Helper's model files (GPL-3.0, app/Peripherals/Mouse/Models):
+    // the same 00 12 07 read on interface 0, level in percent. Untested here.
+    { 0x19F4, L"TUF Gaming M4 Wireless", MS, 0, 0, nullptr, 5, 1 },
+    { 0x1A8D, L"TX Gaming Mouse", MS, 0, 0, nullptr, 5, 1 },
+    { 0x1AF5, L"TX Gaming Mouse Mini", MS, 0, 0, nullptr, 5, 1 },
+    { 0x1AF3, L"TX Gaming Mouse Mini", MS, 0, 0, nullptr, 5, 1 },
+    { 0x1C57, L"TUF Gaming Mini Miku Edition", MS, 0, 0, nullptr, 5, 1 },
+    { 0x1C56, L"TUF Gaming Mini Miku Edition", MS, 0, 0, nullptr, 5, 1 },
 };
 
 bool PathHas(const std::wstring& path, const wchar_t* tag) {
@@ -155,24 +165,107 @@ void AddOnce(PollContext& ctx, std::vector<std::wstring>& seen, const DeviceStat
 // product ids in 4-byte slots from byte 5), then read each one on its own channel of the receiver.
 void PollOmni(PollContext& ctx, std::vector<std::wstring>& seen) {
     if (ctx.IsClaimed(0x0B05, 0x1ACE)) return;
-    auto list = ctx.Find(0x0B05, 0x1ACE, [](const HidColl& c) { return c.iface == 2 && c.outLen() >= 12 && PathHas(c.path, L"col01"); });
-    if (list.empty()) return;
-    HidDev d;
-    std::vector<BYTE> r;
-    if (!d.Open(*list[0]) || Query(d, 0x01, 0xA0, 0x00, r) != Reply::Ok) return;
-    ctx.Claim(0x0B05, 0x1ACE);
-    for (size_t at = 5; at + 1 < r.size(); at += 4) {
-        USHORT pid = (USHORT)(r[at] | (r[at + 1] << 8));
-        if (!pid) break;
-        for (const Model& m : kModels) {
-            if (m.pid != pid || !m.reportId) continue;  // only the Omni-channel entry of that model
-            for (const HidColl* c : ctx.Find(0x0B05, 0x1ACE, [&](const HidColl& c) { return c.iface == 2 && c.outLen() >= 12 && PathHas(c.path, m.col); })) {
-                HidDev dev;
-                DeviceStatus s;
-                if (dev.Open(*c) && ReadModel(dev, m, s)) { AddOnce(ctx, seen, s); break; }
-            }
-            break;
+    // Container IDs alone can be shared by unrelated USB devices. For this interface,
+    // the Windows HID path's device instance (without the collection-specific suffix)
+    // distinguishes physical receivers, even when VID/PID are identical.
+    auto receiverKey = [](std::wstring path) -> std::wstring {
+        for (auto& ch : path) ch = towlower(ch);
+        const std::wstring prefix = L"\\\\?\\hid#vid_0b05&pid_1ace&mi_02&col";
+        if (path.compare(0, prefix.size(), prefix) != 0) return {};
+        size_t first = path.find(L'#', prefix.size());
+        if (first != prefix.size() + 2) return {};
+        size_t last = path.find(L'#', first + 1);
+        if (last == std::wstring::npos || last == first + 1) return {};
+        std::wstring instance = path.substr(first + 1, last - first - 1);
+        size_t suffix = instance.rfind(L'&');
+        if (suffix != std::wstring::npos && instance.size() - suffix == 5 &&
+            instance.find_first_not_of(L"0123456789abcdef", suffix + 1) == std::wstring::npos) {
+            instance.resize(suffix);
         }
+        return instance;
+    };
+    auto colls = ctx.Find(0x0B05, 0x1ACE, [](const HidColl& c) {
+        return c.iface == 2 && c.outLen() >= 12 &&
+               (PathHas(c.path, L"col01") || PathHas(c.path, L"col02") || PathHas(c.path, L"col03"));
+    });
+    std::map<std::wstring, std::vector<const HidColl*>> receivers;
+    for (const HidColl* c : colls) {
+        auto key = receiverKey(c->path);
+        if (!key.empty()) receivers[key].push_back(c);
+    }
+    bool queried = false;
+    for (const auto& entry : receivers) {
+        const auto& group = entry.second;
+        std::vector<BYTE> r;
+        bool paired = false;
+        for (const HidColl* c : group) {
+            if (!PathHas(c->path, L"col01")) continue;
+            HidDev d;
+            if (d.Open(*c) && Query(d, 0x01, 0xA0, 0x00, r) == Reply::Ok) {
+                paired = true;
+                break;
+            }
+        }
+        if (!paired) continue;
+        queried = true;
+        for (size_t at = 5; at + 1 < r.size(); at += 4) {
+            USHORT pid = (USHORT)(r[at] | (r[at + 1] << 8));
+            if (!pid) break;
+            for (const Model& m : kModels) {
+                if (m.pid != pid || !m.reportId) continue;
+                for (const HidColl* c : group) {
+                    if (!PathHas(c->path, m.col)) continue;
+                    HidDev dev;
+                    DeviceStatus s;
+                    if (dev.Open(*c) && ReadModel(dev, m, s)) { AddOnce(ctx, seen, s); break; }
+                }
+                break;
+            }
+        }
+    }
+    // Claim the shared product only after every physical receiver has been attempted.
+    if (queried) ctx.Claim(0x0B05, 0x1ACE);
+}
+
+// ROG Azoth 96 HE (0B05:1C10) on the SpeedNova 8K receiver (0B05:1AD0). The receiver's own pid is
+// the Harpe II Ace mouse channel, so the keyboard is read here without claiming that pid. Keyboard
+// query [02][12][01] on the col02 collection: [6] battery %, [9] == 1 charging. An FF AA answer means
+// the keyboard is asleep, but the receiver gives the same answer when nothing is paired, so asleep is
+// only shown once the keyboard has answered awake in this session (same rule as the receiver's mice).
+void PollAzothDongle(PollContext& ctx, std::vector<std::wstring>& seen) {
+    static bool awake = false;
+    auto colls = ctx.Find(0x0B05, 0x1AD0, [](const HidColl& c) {
+        return c.iface == 2 && c.outLen() >= 12 && PathHas(c.path, L"col02");
+    });
+    // Several col02 instances exist; one of them can answer asleep while another answers with the
+    // battery, so a real answer wins over any asleep answer.
+    bool sawAsleep = false;
+    for (const HidColl* c : colls) {
+        HidDev d;
+        std::vector<BYTE> r;
+        if (!d.Open(*c)) continue;
+        Reply res = Query(d, 0x02, 0x12, 0x01, r);
+        if (res == Reply::Asleep) sawAsleep = true;
+        if (res != Reply::Ok) continue;
+        awake = true;
+        DeviceStatus s;
+        s.key = L"rog:1C10:kb";
+        s.name = L"ROG Azoth 96 HE";
+        s.kind = DeviceKind::Keyboard;
+        s.via = L"2.4 GHz receiver";
+        if (r[6] <= 100) s.percent = r[6];
+        s.charging = r[9] == 1;
+        AddOnce(ctx, seen, s);
+        return;
+    }
+    if (sawAsleep && awake) {
+        DeviceStatus s;
+        s.key = L"rog:1C10:kb";
+        s.name = L"ROG Azoth 96 HE";
+        s.kind = DeviceKind::Keyboard;
+        s.via = L"2.4 GHz receiver";
+        s.asleep = true;
+        AddOnce(ctx, seen, s);
     }
 }
 
@@ -181,14 +274,18 @@ void PollOmni(PollContext& ctx, std::vector<std::wstring>& seen) {
 //   CC 12 07 -> CC 12 07 00 00 [5] sleep min [6] battery % (FE = unknown) [7] low-battery alert %
 //   CC 12 08 -> CC 12 08 00 00 [5] 1 = charging
 // A sleeping or switched-off headset answers with FF AA in [5..6] or [1..2].
+// The Pelta's USB cable (1B82) speaks the same protocol (pelta-control): it is listed first and shares the dongle's entry, so a headset charging on the cable shows once.
 struct HeadsetModel {
     USHORT pid;
     const wchar_t* name;
+    USHORT keyPid;  // entry the reading is shown under
+    bool cable;
 };
 
 const HeadsetModel kHeadsets[] = {
-    { 0x1B84, L"ROG Pelta" },
-    { 0x1AFA, L"ROG Delta II" },
+    { 0x1B82, L"ROG Pelta", 0x1B84, true },
+    { 0x1B84, L"ROG Pelta", 0x1B84, false },
+    { 0x1AFA, L"ROG Delta II", 0x1AFA, false },
 };
 
 Reply PeltaQuery(HidDev& d, BYTE cmd, std::vector<BYTE>& reply) {
@@ -217,6 +314,9 @@ Reply PeltaQuery(HidDev& d, BYTE cmd, std::vector<BYTE>& reply) {
 void PollPelta(PollContext& ctx) {
     for (const HeadsetModel& hs : kHeadsets) {
         if (ctx.IsClaimed(0x0B05, hs.pid)) continue;
+        bool listed = false;
+        for (const auto& o : ctx.out) listed |= o.key == L"rog:" + Hex4(hs.keyPid) + L":hs";
+        if (listed) { ctx.Claim(0x0B05, hs.pid); continue; }  // already read over the cable
         auto colls = ctx.Find(0x0B05, hs.pid, [](const HidColl& c) {
             return c.iface == 3 && c.page() == 0xFF00 && c.usage() == 0x0001 && c.inLen() >= 8 && c.outLen() >= 8;
         });
@@ -227,10 +327,10 @@ void PollPelta(PollContext& ctx) {
             Reply res = PeltaQuery(d, 0x07, r);
             if (res == Reply::None) continue;
             DeviceStatus s;
-            s.key = L"rog:" + Hex4(hs.pid) + L":hs";
+            s.key = L"rog:" + Hex4(hs.keyPid) + L":hs";
             s.name = hs.name;
             s.kind = DeviceKind::Headset;
-            s.via = L"2.4 GHz receiver";
+            s.via = hs.cable ? L"USB cable" : L"2.4 GHz receiver";
             if (res == Reply::Asleep) {
                 s.asleep = true;
             } else {
@@ -238,6 +338,7 @@ void PollPelta(PollContext& ctx) {
                 else s.asleep = true;  // FE = level not known yet
                 std::vector<BYTE> ch;
                 if (PeltaQuery(d, 0x08, ch) == Reply::Ok) s.charging = ch[5] == 1;
+                if (hs.cable) s.charging = true;  // on the cable it is on power
             }
             ctx.out.push_back(s);
             ctx.Claim(0x0B05, hs.pid);
@@ -303,6 +404,7 @@ void PollRog(PollContext& ctx) {
     PollPelta(ctx);
     PollCetraOpen(ctx);
     PollOmni(ctx, seen);
+    PollAzothDongle(ctx, seen);
     for (const Model& m : kModels) {
         if (ctx.IsClaimed(0x0B05, m.pid)) continue;
         auto colls = ctx.Find(0x0B05, m.pid, [&](const HidColl& c) {

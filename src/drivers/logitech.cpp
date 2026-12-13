@@ -8,14 +8,21 @@
 // Battery features: 0x1004 unified battery, 0x1000 battery level, 0x1001 battery voltage,
 // 0x1F20 ADC measurement (headsets). HID++ 1.0 devices: registers 0x0D and 0x07.
 // References: Logitech HID++ 2.0 specification drafts, github.com/pwr-Solaar/Solaar,
-// github.com/Sapd/HeadsetControl (headset voltage calibration).
+// github.com/Sapd/HeadsetControl (headset voltage calibration); PRO X Wireless: G HUB's power model
+// for 046D:0ABA (pro_headset/pro_x_wireless_headset_battery.xml), checked against G HUB (#3434).
 #include "drivers.h"
 
 #include <algorithm>
 #include <cwctype>
 #include <optional>
+#include <set>
 
 namespace {
+
+// Products that HID++ has reported a battery for in this session. They stay claimed when a later
+// read fails (a sleepy Bluetooth keyboard can miss one), so PollBluetooth does not list the same
+// device a second time under its Windows container id; the HID++ entry's grace period covers the gap.
+std::set<USHORT> g_hidppSeen;
 
 constexpr BYTE kSwId = 0x0D;  // our software id; replies to other apps (G HUB, Options+) carry theirs
 
@@ -34,9 +41,10 @@ public:
     bool hasLong() const { return hasLong_; }
 
     // Sends a request and waits for its reply. Returns 1 = reply (params in `p`), 0 = error reply
-    // (code in `err`), -1 = no answer.
+    // (code in `err`), -1 = no answer. `timedOut` distinguishes an exhausted reply wait from a failed send.
     int Request(BYTE idx, BYTE b2, BYTE b3, std::initializer_list<BYTE> params, std::vector<BYTE>& p, BYTE& err,
-                bool forceShort = false, int timeoutMs = 500) {
+                bool forceShort = false, int timeoutMs = 500, bool* timedOut = nullptr) {
+        if (timedOut) *timedOut = false;
         bool useLong = hasLong_ && !forceShort;
         if (!useLong && !hasShort_) return -1;
         std::vector<BYTE> msg(useLong ? 20 : 7, 0);
@@ -46,24 +54,28 @@ public:
         msg[3] = b3;
         size_t i = 4;
         for (BYTE v : params) if (i < msg.size()) msg[i++] = v;
+        l_.Flush();
+        s_.Flush();
         if (!(useLong ? l_ : s_).Write(msg)) return -1;
 
         ULONGLONG end = GetTickCount64() + timeoutMs;
         std::vector<BYTE> r;
         while ((LONGLONG)end - (LONGLONG)GetTickCount64() > 0) {
             for (HidDev* d : { &l_, &s_ }) {
-                if (!d->ok() || d->Read(r, 15) < 7) continue;
-                if ((r[0] != 0x10 && r[0] != 0x11) || r[1] != idx) continue;
-                if (r[2] == b2 && r[3] == b3) {
-                    p.assign(r.begin() + 4, r.end());
-                    return 1;
-                }
-                if ((r[2] == 0xFF || r[2] == 0x8F) && r[3] == b2 && r[4] == b3) {
-                    err = r[5];
-                    return 0;
+                while (d->ok() && (LONGLONG)end - (LONGLONG)GetTickCount64() > 0 && d->Read(r, 15) >= 7) {
+                    if ((r[0] != 0x10 && r[0] != 0x11) || r[1] != idx) continue;
+                    if (r[2] == b2 && r[3] == b3) {
+                        p.assign(r.begin() + 4, r.end());
+                        return 1;
+                    }
+                    if ((r[2] == 0xFF || r[2] == 0x8F) && r[3] == b2 && r[4] == b3) {
+                        err = r[5];
+                        return 0;
+                    }
                 }
             }
         }
+        if (timedOut) *timedOut = true;
         return -1;
     }
 
@@ -91,18 +103,26 @@ int LiIonPercent(int mv) {
     return Interpolate(mv, v, p, 13);
 }
 
-// Voltage -> % for G headsets (calibration from HeadsetControl).
+// Voltage -> % for G headsets (HeadsetControl and G HUB power models).
 int HeadsetPercent(USHORT pid, int mv) {
     static const int g533v[] = { 4200, 3850, 3790, 3750, 3680, 3330 }, g533p[] = { 100, 50, 30, 20, 5, 0 };
     static const int g535v[] = { 4175, 3817, 3766, 3730, 3664, 3310 }, g535p[] = { 100, 50, 30, 20, 5, 0 };
     static const int g633v[] = { 4100, 3950, 3850, 3750, 3650, 3500, 3300, 3150 }, g633p[] = { 100, 80, 60, 40, 20, 10, 5, 0 };
+    // G733 046D:0AB5: sample G HUB's g733_0ab5/battery_0ab5.xml discharge curve
+    // at 5% intervals of remaining energy (the model records discharged mWh).
+    static const int g733v[] = { 4175, 4127, 4086, 4054, 4001, 3968, 3944, 3914, 3875, 3840, 3818,
+                                 3800, 3783, 3771, 3759, 3744, 3725, 3695, 3675, 3630, 3341 };
+    static const int g733p[] = { 100, 95, 90, 85, 80, 75, 70, 65, 60, 55, 50, 45, 40, 35, 30, 25, 20, 15, 10, 5, 0 };
     static const int gprov[] = { 4150, 3830, 3780, 3740, 3670, 3320 }, gprop[] = { 100, 50, 30, 20, 5, 0 };
+    static const int proxv[] = { 4102, 4046, 3993, 3950, 3915, 3877, 3838, 3809, 3789, 3772, 3758, 3747, 3736, 3722, 3707, 3687, 3661, 3644, 3548, 3426, 3293 }, proxp[] = { 100, 95, 90, 85, 80, 75, 70, 65, 60, 55, 50, 45, 40, 35, 30, 25, 20, 15, 10, 5, 0 };
     static const int defv[] = { 4100, 3850, 3780, 3730, 3650, 3300 }, defp[] = { 100, 50, 30, 20, 5, 0 };
     switch (pid) {
         case 0x0A66: return Interpolate(mv, g533v, g533p, 6);
         case 0x0AC4: return Interpolate(mv, g535v, g535p, 6);
-        case 0x0A5C: case 0x0A89: case 0x0A5B: case 0x0A87: case 0x0AB5: case 0x0AFE: return Interpolate(mv, g633v, g633p, 8);
-        case 0x0AA7: case 0x0AAA: case 0x0ABA: case 0x0AFB: return Interpolate(mv, gprov, gprop, 6);
+        case 0x0A5C: case 0x0A89: case 0x0A5B: case 0x0A87: case 0x0AFE: return Interpolate(mv, g633v, g633p, 8);
+        case 0x0AB5: return Interpolate(mv, g733v, g733p, 21);
+        case 0x0AAA: case 0x0ABA: return Interpolate(mv, proxv, proxp, 21);
+        case 0x0AA7: case 0x0AFB: return Interpolate(mv, gprov, gprop, 6);
         default: return Interpolate(mv, defv, defp, 6);
     }
 }
@@ -155,7 +175,9 @@ bool ReadBattery20(Hidpp& h, BYTE idx, USHORT pid, DeviceStatus& s) {
     if (BYTE f = h.FeatureIndex(idx, 0x1F20)) {  // ADC_MEASUREMENT (headsets)
         if (h.Call(idx, f, 0, {}, p) && p.size() >= 3) {
             s.millivolts = (p[0] << 8) | p[1];
-            s.charging = p[2] == 0x03;
+            // Flags: bit 0 = reading valid, bit 1 = on external power (Solaar's decipher_adc_measurement).
+            // Some headsets also set higher bits while charging (0x07), which an exact 0x03 missed.
+            s.charging = (p[2] & 0x03) == 0x03;
             if (s.millivolts) s.percent = HeadsetPercent(pid, s.millivolts);
             return true;
         }
@@ -272,6 +294,9 @@ bool PollLogitechDevice(PollContext& ctx, USHORT pid, const std::vector<const Hi
         indices = { 1, 2, 3, 4, 5, 6 };
 
     bool any = false;
+    // C534 keyboards can take over a second to wake (issue #4116). Allow one extra
+    // ping per physical receiver per poll, not per slot, to bound the added latency.
+    bool wakeRetryAvailable = pid == 0xC534;
     for (BYTE idx : indices) {
         DeviceStatus s;
         s.key = L"logi:" + Hex4(pid) + suffix + L":" + std::to_wstring(idx);
@@ -280,7 +305,18 @@ bool PollLogitechDevice(PollContext& ctx, USHORT pid, const std::vector<const Hi
         s.graceSec = idx == 0xFF ? 0 : 1800;  // receiver devices drop off the link while sleeping
         s.kind = passthrough ? DeviceKind::Mouse : GuessKind(s.name);
 
-        int r = h.Request(idx, 0x00, 0x10 | kSwId, { 0, 0, 0x5A }, p, err, false, 400);
+        // Logi Bolt (BLE-based) keyboards/mice can take ~600-800 ms to wake from BLE peripheral
+        // latency on the initial ping when idle, whereas empty or offline receiver slots immediately
+        // return a 0x8F error from the receiver in ~20 ms.
+        int pingTimeoutMs = (idx == 0xFF) ? 400 : 1000;
+        bool timedOut = false;
+        int r = h.Request(idx, 0x00, 0x10 | kSwId, { 0, 0, 0x5A }, p, err, false, pingTimeoutMs, &timedOut);
+        if (idx != 0xFF && wakeRetryAvailable && r == -1 && timedOut) {
+            wakeRetryAvailable = false;
+            // A second ping to an already waking keyboard usually answers within 200 ms.
+            // Keep the existing 1000 ms reply window; never retry explicit receiver errors.
+            r = h.Request(idx, 0x00, 0x10 | kSwId, { 0, 0, 0x5A }, p, err, false, pingTimeoutMs);
+        }
         bool found = false;
         if (r == 1 && p.size() >= 3 && p[0] >= 2) {
             ReadNameAndType20(h, idx, s);
@@ -290,7 +326,8 @@ bool PollLogitechDevice(PollContext& ctx, USHORT pid, const std::vector<const Hi
                 s.key = L"logi:unit:" + unit;
                 // Unplugging the cable hands a receiver device back to its receiver; keep the
                 // entry for a minute so it does not blink out while the link comes back.
-                if (idx == 0xFF) s.graceSec = 60;
+                // Over Bluetooth a sleeping device misses reads for minutes, like on a receiver.
+                if (idx == 0xFF) s.graceSec = bluetooth ? 1800 : 60;
             }
             if (found && s.kind == DeviceKind::Other && longs.size() && longs[0]->page() == 0xFF43) s.kind = DeviceKind::Headset;
         } else if (r == 0 && err == 0x01) {  // "invalid sub id": a HID++ 1.0 device
@@ -341,6 +378,7 @@ void PollLogitech(PollContext& ctx) {
             std::wstring suffix = g ? L"#" + std::to_wstring(g + 1) : L"";
             if (PollLogitechDevice(ctx, pid, shorts, longs, suffix)) any = true;
         }
-        if (any) ctx.Claim(vid, pid);
+        if (any) g_hidppSeen.insert(pid);
+        if (any || g_hidppSeen.count(pid)) ctx.Claim(vid, pid);
     }
 }

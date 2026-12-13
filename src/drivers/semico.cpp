@@ -12,6 +12,7 @@
 //  * https://github.com/AkashPanja/Kraber (Battery/KeyboardBattery.cs)
 //  * Live captures on Attack Shark X98 (1A2C:8FFF / 1A2C:A034, issue #265)
 #include "drivers.h"
+#include "family_readers.h"
 
 #include <algorithm>
 
@@ -76,6 +77,14 @@ std::wstring KeyboardName(const HidColl& c, USHORT knownCablePid) {
 }
 
 }  // namespace
+
+bool SemicoQuery(HidDev& device, DeviceStatus& status) {
+    QueryResult result = QueryStatus(device);
+    status.connected = result.online;
+    status.percent = result.percent;
+    status.asleep = result.answered && !result.online;  // answered, keyboard switched off
+    return result.answered;
+}
 
 void PollSemico(PollContext& ctx) {
     auto products = ctx.Products(kVid);

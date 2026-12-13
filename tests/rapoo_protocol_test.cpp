@@ -91,6 +91,11 @@ int main() {
     assert(Rapoo::DecodeBattery(vt1ProMaxCable.data(), vt1ProMaxCable.size(), b, legacyProfile));
     assert(b.percent == 95 && b.charging);
 
+    // VT9 Pro (24AE:185A receiver), passive capture on FF00:0002; the mouse showed 65% at the time.
+    const std::vector<std::uint8_t> vt9ProReceiver = { 0xBB, 0xB0, 0x42, 0x20, 0x03, 0x01, 0x41 };
+    assert(Rapoo::DecodeBattery(vt9ProReceiver.data(), vt9ProReceiver.size(), b, legacyProfile));
+    assert(b.percent == 65 && !b.charging);
+
     for (std::size_t size = 0; size < 9; size++)
         assert(!Rapoo::DecodeBattery(captured.data(), size, b));
     for (std::size_t size = 0; size < 7; size++)

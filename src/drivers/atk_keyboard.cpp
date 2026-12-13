@@ -41,6 +41,10 @@ const Model kModels[] = {
     { L"VXE V87 2.4G Dongle", true },       { L"VXE V87", true },
     { L"VXE V87 RGB", true },
     { L"Wireless Gaming Keyboard", false },  // generic receiver name (Feker Alice80 and others)
+    // Wobkey Rainy 75, first hardware: the same Evision controller under Wobkey's name, on the
+    // cable id (320F:5055) rather than the 36B0 ids the Rainy75 V2 driver expects. It answered
+    // 0x1A with the level in r[8] on hardware while plugged in.
+    { L"Rainy 75", false },
 };
 
 const Model* FindModel(std::wstring& name) {
@@ -84,10 +88,81 @@ bool ReadBattery(const HidColl& c, bool vgn, int& percent, bool& charging) {
     return false;
 }
 
+constexpr USHORT kZ87Vid = 0x373B, kZ87Receiver = 0x1012;
+struct Z87Model { USHORT pid; const wchar_t* product; const wchar_t* key; const wchar_t* name; };
+const Z87Model kZ87Models[] = {
+    { 0x1012, L"ATK Z87 Dongle", L"atk_keyboard:1012", L"ATK Z87" },
+    { 0x305F, L"ATK V100 2.4G Dongle", L"atk_keyboard:305F", L"ATK V100" },
+};
+bool ReadZ87Battery(const HidColl& c, USHORT& seq, int& percent, bool& charging) {
+    seq = (USHORT)(seq % 0xFFFF + 1);
+    HidDev d;
+    if (!d.Open(c)) return false;
+    d.Flush();
+    std::vector<BYTE> req(32, 0);  // HidDev pads to the output report length (64 on the Z87).
+    req[0] = 0x04;
+    req[1] = (BYTE)(seq & 0xFF);
+    req[2] = (BYTE)(seq >> 8);
+    req[3] = 0x1A;
+    ULONGLONG end = GetTickCount64() + 1000;
+    if (!d.Write(req)) return false;
+    std::vector<BYTE> r;
+    for (;;) {
+        ULONGLONG now = GetTickCount64();
+        if (now >= end) return false;
+        int n = d.Read(r, (int)(end - now));
+        if (n < 0) return false;
+        if (n < 4 || r[0] != 0x04 || r[1] != req[1] || r[2] != req[2]) continue;
+        if (c.vid == kZ87Vid && r[3] == 0xFF) return false;  // sleeping keyboard
+        if (n < 10 || r[3] != 0x1A || r[5] || r[6]) continue;
+        if (r[8] > 100 || r[9] > 2) return false;
+        percent = r[8];
+        charging = r[9] == 1 || r[9] == 2;
+        return true;
+    }
+}
+
+
+// Keep the Z87 cache separate from the existing VGN/VXE/Feker/V75X path.
+void PollZ87Model(PollContext& ctx, const Z87Model& m) {
+    struct Cache { USHORT sequence=0; ULONGLONG nextAsk=0; int percent=-1; bool charging=false; };
+    static std::map<USHORT, Cache> caches;
+    Cache& cache = caches[m.pid];
+    if (ctx.IsClaimed(kZ87Vid, m.pid)) return;
+    for (const HidColl* c : ctx.Find(kZ87Vid, m.pid, [](const HidColl& c) {
+        return c.page()==0xFF1C && c.usage()==0x0092 && c.inLen()==64 && c.outLen()==64;
+    })) {
+        std::wstring name=HidProduct(*c);
+        while (!name.empty() && name.back()==L' ') name.pop_back();
+        if (_wcsicmp(name.c_str(),m.product)!=0) continue;
+        ULONGLONG now=GetTickCount64();
+        if (now>=cache.nextAsk) {
+            cache.nextAsk=now+kReceiverIntervalMs;
+            if (!ReadZ87Battery(*c,cache.sequence,cache.percent,cache.charging)) {
+                cache.percent=-1; cache.charging=false;
+                cache.nextAsk=now+30*1000;
+            }
+        }
+        DeviceStatus s;
+        s.key=m.key; s.name=m.name;
+        s.kind=DeviceKind::Keyboard; s.via=L"2.4 GHz receiver";
+        s.graceSec=1800; s.percent=cache.percent; s.charging=cache.charging;
+        s.asleep=s.percent<0;
+        ctx.Add(s,kZ87Vid,m.pid);return;
+    }
+    cache={}; // Reconnects should not inherit an old receiver reading.
+}
+
+void PollZ87(PollContext& ctx) {
+    for (const Z87Model& m : kZ87Models) PollZ87Model(ctx, m);
+}
+
+
 }  // namespace
 
 void PollAtkKeyboard(PollContext& ctx) {
-    static ULONGLONG lastAsk = 0;
+    PollZ87(ctx);
+    static ULONGLONG nextAsk = 0;
     static int lastPercent = -1;
     static bool lastCharging = false;
     for (USHORT pid : { kCable, kReceiver }) {  // the cable wins when both are connected
@@ -104,14 +179,16 @@ void PollAtkKeyboard(PollContext& ctx) {
             s.via = cable ? L"USB cable" : L"2.4 GHz receiver";
             s.graceSec = 1800;
             ULONGLONG now = GetTickCount64();
-            bool ask = cable || !lastAsk || now - lastAsk >= kReceiverIntervalMs;
+            bool ask = cable || now >= nextAsk;
             int percent = -1;
             bool charging = false;
             if (ask) {
-                lastAsk = now;
                 if (ReadBattery(*c, model->vgn, percent, charging)) {
                     lastPercent = percent;
                     lastCharging = charging;
+                    nextAsk = now + kReceiverIntervalMs;
+                } else {
+                    nextAsk = now + (lastPercent < 0 ? 30 * 1000 : kReceiverIntervalMs);
                 }
             }
             if (ask && percent < 0) {

@@ -6,6 +6,7 @@
 //   Input reply (after stripping leading 0 report ID):
 //     [0] = AA, [1] = 30, [8] = percent (1..100), [9] = charging (1 = charging)
 #include "drivers.h"
+#include "family_readers.h"
 
 namespace {
 
@@ -36,6 +37,8 @@ bool QueryG3V2(const HidColl& c, int& percent, bool& charging) {
 }
 
 }  // namespace
+
+bool MchoseG3Query(const HidColl& collection, int& percent, bool& charging) { return QueryG3V2(collection, percent, charging); }
 
 void PollMchoseG3(PollContext& ctx) {
     // Prefer wired over 2.4 GHz when both are connected at the same time.

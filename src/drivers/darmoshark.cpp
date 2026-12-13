@@ -1,3 +1,4 @@
+// OGM Wireless Nordic battery query: https://owlnest.waizowl.com/
 // Darmoshark M3 and M3S over their Telink receivers. Protocol reference:
 // https://github.com/Barba2k2/darmoshark-m3-configurator/blob/main/PROTOCOL.md
 #include "drivers.h"
@@ -110,9 +111,11 @@ BYTE NrfChecksum(const std::vector<BYTE>& frame) {
     return static_cast<BYTE>((kNrfSum - sum) & 0xFF);
 }
 
-bool NrfReadBattery(HidDev& device, int& percent) {
+// op 0x41 asks over a receiver, 0x01 on the M3 PRO's own cable (072D), whose reply has not been seen to carry
+// the trailing checksum (as read off Darmoshark's software in a USB capture). reply[5] != 0 = charging.
+bool NrfReadBattery(HidDev& device, int& percent, bool& charging, BYTE op = 0x41) {
     std::vector<BYTE> request(kNrfFrame + 1, 0);  // [0] = report id 0
-    request[1] = 0x41;
+    request[1] = op;
     request[3] = 0x81;
     request[4] = 0x01;
     request[kNrfFrame] = NrfChecksum(std::vector<BYTE>(request.begin() + 1, request.end()));
@@ -125,32 +128,138 @@ bool NrfReadBattery(HidDev& device, int& percent) {
     for (auto now = GetTickCount64(); now < deadline; now = GetTickCount64()) {
         const auto waitMs = static_cast<int>((std::min)(100ULL, deadline - now));
         if (device.Read(reply, waitMs) < static_cast<int>(kNrfFrame)) continue;
-        if (reply[0] != 0x41 || reply[2] != 0x8C || reply[3] != 0x01) continue;
-        if (reply[kNrfFrame - 1] != NrfChecksum(reply) || reply[6] > 100) continue;
+        if (reply[0] != op || reply[2] != 0x8C || reply[3] != 0x01) continue;
+        if (op == 0x41 && reply[kNrfFrame - 1] != NrfChecksum(reply)) continue;
+        if (reply[6] > 100 || (op == 0x01 && reply[6] == 0)) continue;
         percent = reply[6];
+        charging = reply[5] != 0;
+        return true;
+    }
+    return false;
+}
+
+// One Launcher request: report id 0 + [command][00][81][01], checksum over the 64-byte payload.
+// The frame layout and the checksum rule are Keychron's (keychron.cpp:128-133, SetChecksum at
+// :112-116) and identical to the Darmoshark request above (darmoshark.cpp:114-118). A reply is
+// accepted when it echoes the command at byte 0 and 01 at byte 3 (keychron.cpp:142).
+bool LauncherQuery(HidDev& device, BYTE command, std::vector<BYTE>& reply) {
+    std::vector<BYTE> requestPayload(kNrfFrame, 0);
+    requestPayload[0] = command;
+    requestPayload[2] = 0x81;
+    requestPayload[3] = 0x01;
+    requestPayload[kNrfFrame - 1] = NrfChecksum(requestPayload);
+
+    std::vector<BYTE> request(1, 0x00);  // report id 0 (unnumbered)
+    request.insert(request.end(), requestPayload.begin(), requestPayload.end());
+
+    device.Flush();
+    if (!device.Write(request)) return false;
+
+    const auto deadline = GetTickCount64() + kNrfTimeoutMs;
+    std::vector<BYTE> rawReply;
+    for (auto now = GetTickCount64(); now < deadline; now = GetTickCount64()) {
+        const auto waitMs = static_cast<int>((std::min)(100ULL, deadline - now));
+        if (device.Read(rawReply, waitMs) < 13) continue;  // keychron.cpp:141
+        // Read() already drops a leading report-id 0 (hid.cpp:182). A reply that still carries it
+        // (65 bytes, leading 00) is normalized to the 64-byte payload here.
+        const size_t offset = rawReply.size() == kNrfFrame + 1 && rawReply[0] == 0x00 ? 1 : 0;
+        const size_t end = (std::min)(rawReply.size(), offset + kNrfFrame);
+        reply.assign(rawReply.begin() + offset, rawReply.begin() + end);
+        if (reply[0] != command || reply[3] != 0x01) continue;
         return true;
     }
     return false;
 }
 }  // namespace
 
+// Launcher battery protocol on usage page FF0A, usage 0x0001, 65-byte input/output reports, shared
+// by two reply layouts that are tried in this order:
+//  1. Darmoshark M3S Pro on the Nordic 1K receiver (strong): 41 00 81 01 asks, the 64-byte payload
+//     sums to 0xA1, the reply starts 41 00 8C 01 and carries the percent at byte 6
+//     (darmoshark.cpp:113-134). This layout has no charging flag.
+//  2. Keychron 4K mouse on the 4K Link receiver (medium): the 01 00 81 01 probe answers with a tag
+//     at bytes 6/7; any tag other than 0x3434 and 0x362D marks the 4K layout, whose 41 00 81 01
+//     reply carries the percent at byte 6 (1..100) and the charging state at byte 5
+//     (keychron.cpp:128-145, 4K branch at :392-406). 0x3434 and 0x362D mark the 8K layout, which
+//     this reader does not decode.
+// Read-only: it only requests the battery state and changes nothing on the device.
+bool LauncherReadBattery(const HidColl& collection, int& percent, bool& charging) {
+    HidDev device;
+    if (!device.Open(collection)) return false;
+
+    std::vector<BYTE> reply;
+    if (LauncherQuery(device, 0x41, reply) && reply.size() >= kNrfFrame &&
+        reply[2] == 0x8C && reply[3] == 0x01 &&
+        reply[kNrfFrame - 1] == NrfChecksum(reply) && reply[6] <= 100) {
+        percent = reply[6];
+        charging = false;
+        return true;
+    }
+
+    if (!LauncherQuery(device, 0x01, reply)) return false;
+    const USHORT tag = static_cast<USHORT>(reply[6] | (reply[7] << 8));
+    if (tag == 0x3434 || tag == 0x362D) return false;
+    if (!LauncherQuery(device, 0x41, reply)) return false;
+    if (reply[6] < 1 || reply[6] > 100) return false;
+    percent = reply[6];
+    charging = reply[5] != 0;
+    return true;
+}
+
 void PollDarmosharkNrf(PollContext& ctx) {
-    if (ctx.IsClaimed(kNrfVid, kNrfReceiver)) return;
-    for (const HidColl* coll : ctx.Find(kNrfVid, kNrfReceiver, [](const HidColl& c) {
+    // M3S Pro on the Nordic 1K receiver (0723, interface 3), and the M3 PRO on its receivers 0725 / 0734 and its
+    // USB cable 072D, which share one entry (the cable is asked first and claims the receivers).
+    struct Link { USHORT pid; BYTE op; bool m3pro; };
+    for (const Link& l : { Link{ 0x072D, 0x01, true }, Link{ kNrfReceiver, 0x41, false }, Link{ 0x0725, 0x41, true }, Link{ 0x0734, 0x41, true } }) {
+        if (ctx.IsClaimed(kNrfVid, l.pid)) continue;
+        for (const HidColl* coll : ctx.Find(kNrfVid, l.pid, [&l](const HidColl& c) {
+                 return (l.pid != kNrfReceiver || c.iface == 3) && c.page() == 0xFF0A && c.usage() == 1 &&
+                        c.inLen() == 65 && c.outLen() == 65;
+             })) {
+            HidDev device;
+            int percent = 0;
+            bool charging = false;
+            if (!device.Open(*coll) || !NrfReadBattery(device, percent, charging, l.op)) continue;
+
+            DeviceStatus status;
+            status.key = l.m3pro ? L"darmoshark:m3pro" : L"darmoshark:" + Hex4(kNrfVid) + L":" + Hex4(kNrfReceiver);
+            status.name = l.m3pro ? L"Darmoshark M3 PRO" : L"Darmoshark M3S Pro";
+            status.kind = DeviceKind::Mouse;
+            status.via = l.op == 0x01 ? L"USB cable" : L"2.4 GHz receiver";
+            status.percent = percent;
+            status.charging = l.m3pro && charging;
+            status.graceSec = l.m3pro ? 1800 : 0;
+            ctx.Add(status, kNrfVid, l.pid);
+            if (l.op == 0x01) {
+                ctx.Claim(kNrfVid, 0x0725);
+                ctx.Claim(kNrfVid, 0x0734);
+            }
+            break;
+        }
+    }
+}
+
+void PollWaizowlOgm(PollContext& ctx) {
+    // Owlnest (https://owlnest.waizowl.com/) uses the same Nordic battery query as the M3S Pro.
+    // Limit probing to the OGM Wireless receiver and its vendor-only collection.
+    constexpr USHORT kOgm = 0x0727;
+    if (ctx.IsClaimed(kNrfVid, kOgm)) return;
+    for (const HidColl* coll : ctx.Find(kNrfVid, kOgm, [](const HidColl& c) {
              return c.iface == 3 && c.page() == 0xFF0A && c.usage() == 1 &&
                     c.inLen() == 65 && c.outLen() == 65;
          })) {
         HidDev device;
         int percent = 0;
-        if (!device.Open(*coll) || !NrfReadBattery(device, percent)) continue;
+        bool charging = false;
+        if (!device.Open(*coll) || !NrfReadBattery(device, percent, charging)) continue;
 
         DeviceStatus status;
-        status.key = L"darmoshark:" + Hex4(kNrfVid) + L":" + Hex4(kNrfReceiver);
-        status.name = L"Darmoshark M3S Pro";
+        status.key = L"waizowl:" + Hex4(kNrfVid) + L":" + Hex4(kOgm);
+        status.name = L"WAIZOWL OGM Wireless";
         status.kind = DeviceKind::Mouse;
         status.via = L"2.4 GHz receiver";
         status.percent = percent;
-        ctx.Add(status, kNrfVid, kNrfReceiver);
+        ctx.Add(status, kNrfVid, kOgm);
         return;
     }
 }

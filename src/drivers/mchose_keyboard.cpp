@@ -19,24 +19,37 @@
 // never observed on this receiver, so the value is polled instead.
 // Like the ATK keyboard, the receiver is asked at most every 10 minutes rather than every poll:
 // the keyboard decides on its own when to sleep, and the app should not keep it awake.
+// The MCHOSE Mix 87-III (3837:300D, Discord request, hardware untested) lists the same id-less
+// 64-byte 0001:0000 collection on interface 1, so it is asked with the same read-only GLW frame;
+// a keyboard that never answers it stays hidden.
 #include "drivers.h"
+
+#include <cwchar>
+#include <iterator>
 
 namespace {
 
 constexpr USHORT kVid = 0x3837;
-constexpr USHORT kPid = 0x3033;
+struct Target {
+    USHORT pid;
+    const wchar_t* fallbackName;
+};
+const Target kTargets[] = {
+    { 0x3033, L"MCHOSE keyboard" },
+    { 0x300D, L"MCHOSE Mix 87-III" },  // hardware untested
+};
 constexpr BYTE kFlag = 0x55;          // request flag; replies use 0xAA
 constexpr BYTE kCmdFuncConfig = 0x05;
 constexpr size_t kPayload = 8;        // payload starts at byte 8 of the reply
 constexpr size_t kBattery = 32;       // battery byte inside the func-config payload
 constexpr ULONGLONG kAskIntervalMs = 10 * 60 * 1000;
 
-std::wstring DisplayName(const HidColl& c) {
+std::wstring DisplayName(const HidColl& c, const wchar_t* fallback) {
     std::wstring name = HidProduct(c);
     const wchar_t* suffix = L" 2.4G";  // "MCHOSE G75 V2 2.4G" -> "MCHOSE G75 V2"
     const size_t n = wcslen(suffix);
     if (name.size() > n && name.compare(name.size() - n, n, suffix) == 0) name.resize(name.size() - n);
-    return name.empty() ? std::wstring(L"MCHOSE keyboard") : name;
+    return name.empty() ? std::wstring(fallback) : name;
 }
 
 bool ParseFuncConfig(const std::vector<BYTE>& r, int& percent, bool& charging) {
@@ -71,44 +84,47 @@ bool QueryBattery(const HidColl& c, int& percent, bool& charging) {
     return false;
 }
 
-}  // namespace
+struct State {
+    ULONGLONG lastAsk = 0;
+    int lastPercent = -1;
+    bool lastCharging = false;
+};
 
-void PollMchoseKeyboard(PollContext& ctx) {
-    if (ctx.IsClaimed(kVid, kPid)) return;
-    static ULONGLONG lastAsk = 0;
-    static int lastPercent = -1;
-    static bool lastCharging = false;
-
-    std::vector<const HidColl*> cs = ctx.Find(kVid, kPid, [](const HidColl& c) {
+void PollTarget(PollContext& ctx, const Target& t, State& st) {
+    if (ctx.IsClaimed(kVid, t.pid)) return;
+    std::vector<const HidColl*> cs = ctx.Find(kVid, t.pid, [](const HidColl& c) {
         return c.inLen() == 65 && c.outLen() == 65 &&
                ((c.page() == 0x0001 && c.usage() == 0x0000) ||  // M HUB's filter for this receiver
                 (c.page() == 0xFF31 && c.usage() == 0x0074));   // answers the same frames
     });
-    if (cs.empty()) return;  // receiver not present
+    if (cs.empty()) {
+        st = State();  // unplugged: ask at once when it comes back
+        return;
+    }
 
     const ULONGLONG now = GetTickCount64();
-    const bool ask = !lastAsk || now - lastAsk >= kAskIntervalMs;
+    const bool ask = !st.lastAsk || now - st.lastAsk >= kAskIntervalMs;
     int percent = -1;
     bool charging = false;
     if (ask) {
-        lastAsk = now;
+        st.lastAsk = now;
         for (const HidColl* c : cs) {
             if (QueryBattery(*c, percent, charging)) break;
         }
     }
     if (percent < 0 && !ask) {  // between asks: keep showing the previous reading
-        percent = lastPercent;
-        charging = lastCharging;
+        percent = st.lastPercent;
+        charging = st.lastCharging;
     }
-    if (percent < 0 && lastPercent < 0) return;  // never answered: QHW receiver (K87S) or dead link
+    if (percent < 0 && st.lastPercent < 0) return;  // never answered: QHW receiver (K87S) or dead link
     if (percent >= 0) {
-        lastPercent = percent;
-        lastCharging = charging;
+        st.lastPercent = percent;
+        st.lastCharging = charging;
     }
 
     DeviceStatus s;
-    s.key = L"mchose:3837:3033";
-    s.name = DisplayName(*cs.front());
+    s.key = L"mchose:3837:" + Hex4(t.pid);
+    s.name = DisplayName(*cs.front(), t.fallbackName);
     s.kind = DeviceKind::Keyboard;
     s.via = L"2.4 GHz receiver";
     s.graceSec = 1800;
@@ -118,5 +134,12 @@ void PollMchoseKeyboard(PollContext& ctx) {
     } else {
         s.asleep = true;  // asked but no reply: keyboard off, asleep or busy; keep the last value
     }
-    ctx.Add(s, kVid, kPid);
+    ctx.Add(s, kVid, t.pid);
+}
+
+}  // namespace
+
+void PollMchoseKeyboard(PollContext& ctx) {
+    static State states[std::size(kTargets)];
+    for (size_t i = 0; i < std::size(kTargets); i++) PollTarget(ctx, kTargets[i], states[i]);
 }

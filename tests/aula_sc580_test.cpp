@@ -82,6 +82,10 @@ bool HidDev::Open(const HidColl& c) {
 void HidDev::Close() {}
 void HidDev::Flush() {}
 bool HidDev::Write(const std::vector<BYTE>& data, int) {
+    if (data.size() == 20 && data[0] == 0x13 && data[1] == 0x4A) {  // BY receiver battery request (read-only)
+        ++writes;
+        return writeOk;
+    }
     // 30 00 01 00 behind report id 0, zero data, zero checksum: the read-only device-info request.
     std::vector<BYTE> expected(33, 0);
     expected[1] = 0x30;
@@ -210,6 +214,46 @@ int main() {
     writeOk = false;
     PollAula(ctx);
     CHECK(ctx.out.empty() && writes == 1);
+
+    // BY keyboard receiver (3554:FA09): reply 13 4A, level at byte 5, state at byte 6 (0x10 = cable in).
+    auto byReply = [](BYTE level, BYTE state) {
+        std::vector<BYTE> r(20, 0);
+        r[0] = 0x13;
+        r[1] = 0x4A;
+        r[5] = level;
+        r[6] = state;
+        unsigned sum = 0;
+        for (int i = 0; i < 19; i++) sum += r[i];
+        r[19] = (BYTE)sum;
+        return r;
+    };
+    auto byPoll = [&](std::vector<BYTE> reply) {
+        PollContext c = Context({});
+        HidColl rx;
+        rx.vid = 0x3554;
+        rx.pid = 0xFA09;
+        rx.iface = 1;
+        rx.path = L"by";
+        rx.caps.UsagePage = 0xFF02;
+        rx.caps.Usage = 0x0002;
+        rx.caps.InputReportByteLength = rx.caps.OutputReportByteLength = 20;
+        c.colls.push_back(rx);
+        replies = { reply };
+        PollAula(c);
+        return c;
+    };
+    current = "AULA keyboard on battery: its level";
+    ctx = byPoll(byReply(64, 0x01));
+    s = Only(ctx);
+    CHECK(s && s->percent == 64 && !s->charging && s->kind == DeviceKind::Keyboard);
+    current = "AULA keyboard wired and charging: the frozen 17% is not shown";
+    ctx = byPoll(byReply(17, 0x10));
+    s = Only(ctx);
+    CHECK(s && s->charging && s->percent == -1 && s->connected);
+    current = "AULA keyboard wired at 100%: fully charged";
+    ctx = byPoll(byReply(100, 0x10));
+    s = Only(ctx);
+    CHECK(s && s->charging && s->percent == 100);
 
     if (failures) {
         std::printf("AULA SC580: %d failed checks\n", failures);

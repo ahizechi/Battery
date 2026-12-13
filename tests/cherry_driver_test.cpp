@@ -142,6 +142,28 @@ int main() {
     ctx = Poll({ { Reply(90, 1) } }, { Collection(0x00EA), Collection(0x00E3) });
     assert(opens == 1 && ctx.out.size() == 1 && ctx.out[0].via == L"USB cable" && ctx.out[0].percent == 90);
 
+    // MX-LP 2.1 reports alongside MX 3.0S. The captured receiver acknowledgement precedes the 33% reply.
+    std::vector<BYTE> ack = { 0x04, 0xAA, 0x00, 0xAA, 0x03, 0x00, 0x00, 0x55 };
+    std::vector<BYTE> status = { 0x04, 0x72, 0x00, 0x1A, 0x03, 0x00, 0x00, 0x55, 0x21, 0x00 };
+    ack.resize(64);
+    status.resize(64);
+    ctx = Poll({ { Reply(90, 1) }, { ack, status } },
+               { Collection(0x01B7, 0xFF1C, 0x0092, 9), Collection(0x01B7), Collection(0x00E3) });
+    assert(opens == 2 && writes.size() == 2 && writes[0] == expected && writes[1] == expected);
+    assert(ctx.out.size() == 2 && ctx.out[0].key == L"cherry:mx30s" && ctx.out[0].percent == 90);
+    assert(ctx.out[1].key == L"cherry:mxlp21" && ctx.out[1].name == L"CHERRY MX-LP 2.1 Compact Wireless");
+    assert(ctx.out[1].percent == 33 && !ctx.out[1].charging && ctx.out[1].via == L"2.4 GHz receiver");
+    assert(ctx.IsClaimed(0x046A, 0x01B7));
+
+    // The MX-LP 2.1 cable wins when both transports are present, and retains the receiver's device key.
+    status[9] = 0x01;
+    ctx = Poll({ { status } },
+               { Collection(0x01B7), Collection(0x01B2, 0xFF1C, 0x0092, 9), Collection(0x01B2) });
+    assert(opens == 1 && writes.size() == 1 && writes[0] == expected);
+    assert(ctx.out.size() == 1 && ctx.out[0].key == L"cherry:mxlp21" && ctx.out[0].via == L"USB cable");
+    assert(ctx.out[0].percent == 33 && ctx.out[0].charging);
+    assert(ctx.IsClaimed(0x046A, 0x01B2));
+
     // Cable present but silent: fall back to the dongle.
     ctx = Poll({ {}, {}, { Reply(60) } }, { Collection(0x00E3), Collection(0x00EA) });
     assert(writes.size() == 3 && ctx.out.size() == 1 && ctx.out[0].via == L"2.4 GHz receiver" && ctx.out[0].percent == 60);

@@ -50,5 +50,21 @@ int main() {
     assert(two.find("\"kind\":\"mouse\"") != std::string::npos);
     assert(two.find("},{") != std::string::npos);
 
+    // A device behind its receiver answers on both nodes, so a driver can report it twice under one
+    // identity key (the same unit id). One physical device must give one row (Linux hidraw case).
+    DeviceStatus viaReceiver = s;
+    viaReceiver.key = L"logi:unit:D3038CC0";
+    viaReceiver.via = L"Logitech receiver";
+    DeviceStatus viaOwnNode = viaReceiver;
+    viaOwnNode.via = L"USB cable";
+    DeviceStatus other = s;
+    other.key = L"logi:unit:11223344";
+    const std::vector<DeviceStatus> deduped = DedupeByKey({viaReceiver, other, viaOwnNode});
+    assert(deduped.size() == 2);
+    assert(deduped[0].key == L"logi:unit:D3038CC0");
+    assert(deduped[0].via == L"Logitech receiver");  // the first listing wins
+    assert(deduped[1].key == L"logi:unit:11223344");
+    assert(DevicesToJson(deduped).find("},{") != std::string::npos);
+
     return 0;
 }

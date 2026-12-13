@@ -12,6 +12,7 @@
 #include <ws2bth.h>
 
 #include "drivers.h"
+#include "bt_session_gate.h"
 #include "galaxy_buds_protocol.h"
 
 #include <setupapi.h>
@@ -128,12 +129,24 @@ std::wstring Pct(int v) { return v >= 0 ? std::to_wstring(v) + L"%" : L"-"; }
 
 void PollGalaxyBuds(PollContext& ctx) {
     std::vector<Buds> list = FindConnectedBuds();
+    static bt_session::Gate<DeviceStatus> gate;  // see bt_session_gate.h
+    std::vector<std::uint64_t> connected;
+    for (const Buds& b : list) connected.push_back(b.addr);
+    gate.Keep(connected);
     if (list.empty() || !StartWinsock()) return;
     for (const Buds& b : list) {
+        const ULONGLONG now = GetTickCount64();
+        if (!gate.MayOpen(b.addr, now)) {
+            if (const DeviceStatus* last = gate.Last(b.addr)) ctx.out.push_back(*last);
+            continue;
+        }
         GalaxyBuds::Status st;
         bool ok = ReadStatus(b.addr, kSppNew, false, st) || ReadStatus(b.addr, kSppStandard, false, st) ||
                   ReadStatus(b.addr, kSppLegacy, true, st);
-        if (!ok) continue;
+        if (!ok) {
+            gate.Failed(b.addr, now);
+            continue;
+        }
         DeviceStatus s;
         s.key = L"galaxybuds:" + b.addrText;
         s.name = b.name;  // the same name the Bluetooth fallback uses, so it skips these earbuds
@@ -145,6 +158,7 @@ void PollGalaxyBuds(PollContext& ctx) {
         s.detail = L"L " + Pct(st.left) + L", R " + Pct(st.right);
         if (st.caseLevel >= 0) s.detail += L", case " + Pct(st.caseLevel);
         s.graceSec = 180;  // a busy link (Galaxy Buds app open) should not make them flicker
+        gate.Succeeded(b.addr, now, s);
         ctx.out.push_back(s);
     }
 }

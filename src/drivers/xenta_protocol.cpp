@@ -11,4 +11,9 @@ bool ParseBatteryReport(const Bytes& bytes, BatteryReport& out) {
     return true;
 }
 
+bool IsStatusCollection(std::uint16_t pid, std::uint16_t page, std::uint16_t usage, int inLen, int outLen) {
+    if (page == 0x000A) return inLen >= 5;
+    return pid == 0xFA65 && page == 0xFF00 && usage == 0x0001 && inLen == 5 && outLen == 0;
+}
+
 }  // namespace xenta_protocol
