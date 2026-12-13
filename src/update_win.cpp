@@ -301,10 +301,10 @@ void ToggleAutomatic() {
 }
 
 std::wstring MenuLabel() {
-    if (operation == Operation::Installing) return T(L"Installing update...");
-    if (operation == Operation::Checking) return T(L"Checking for updates...");
-    if (!known.tag.empty()) return TF(L"Update available: {version}...", { { L"version", Widen(known.tag) } });
-    return lastError.empty() ? T(L"Check for updates...") : T(L"Update check failed - try again...");
+    if (operation == Operation::Installing) return T(L"Installing");
+    if (operation == Operation::Checking) return T(L"Checking");
+    if (!known.tag.empty()) return TF(L"Update to {version}", { { L"version", Widen(known.tag) } });
+    return lastError.empty() ? T(L"Check now") : T(L"Retry check");
 }
 
 void Activate(HWND owner) {

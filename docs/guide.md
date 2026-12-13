@@ -6,23 +6,23 @@ Everything beyond the [README](../README.md): display options, alerts, installin
 
 **On the taskbar (default):** `🎧 30%  🖱 93%` next to the notification area, with the app's own line icons.
 - **Position:** drag the strip to move it along the taskbar. It remembers the place, keeps clear of the Start and app buttons and of other programs' taskbar widgets (moving to the nearest free gap as apps open and close), and goes back beside the notification area when dragged there. The place is stored as `TaskbarOffset` (DIPs left of the usual spot) under `HKCU\Software\WirelessBattery`.
-- **Level bar:** a thin bar with round ends sits under each battery device's icon and percentage, filled to the level, in the taskbar's text colour. Every bar has the same width, so levels compare at a glance and the strip keeps its width as they change. It turns green while the device charges and when it is full on power, and red when the battery is low (15% or less); the number itself stays in the text colour (this fork's replacement for BatteryHub's ⚡ and ✓). *Show charging* in the menu turns the green, and the tray icon's blue charging bar, off; the hover tooltip still says "charging".
+- **Level bar:** a thin bar with round ends sits under each battery device's icon and percentage, filled to the level, in the taskbar's text colour. Every bar has the same width, so levels compare at a glance and the strip keeps its width as they change. It turns green while the device charges and when it is full on power, and red when the battery is low (15% or less); the number itself stays in the text colour (this fork's replacement for BatteryHub's ⚡ and ✓). *Charging* in Settings turns the green, and the tray icon's blue charging bar, off; the hover tooltip still says "charging".
 - **Asleep:** dimmed text means the device is asleep and the last known value is shown.
-- **Disconnected (optional):** turn on *Show disconnected devices* to display a dimmed `×` for devices whose driver explicitly reports an offline wireless link. This does not infer disconnection from a missed battery poll; the default remains to hide offline devices.
+- **Disconnected (optional):** turn on *Show disconnected* to display a dimmed `×` for devices whose driver explicitly reports an offline wireless link. This does not infer disconnection from a missed battery poll; the default remains to hide offline devices.
 - **Two devices of one kind:** with two mice (or two controllers...) both would get the same icon, so each one gets a tiny caption of up to 3 letters in the corner of its icon, taken from its name (`MX`, `PRO`), or a number when the names do not tell them apart. A device that is alone in its kind shows no caption.
 - **Theme:** it follows light/dark mode and DPI scaling.
-- **Transparent taskbar themes** (e.g. Windhawk's Taskbar Styler): turn on *Background behind taskbar text* in the menu to keep the text readable over the wallpaper.
-- **Several monitors:** the widget shows on every monitor's taskbar, next to its clock, so it stays visible while a game runs fullscreen. *Show the widget on* in the menu picks *All monitors*, *Main monitor only*, or one display (e.g. only *Display 3*).
-- **More display options:** *Icons above percentages* stacks each icon over its level to save width; *Brand colors* shows known brands in their color (Razer green, HyperX red, ...), level bar included; two devices of the same kind get a tiny caption so they can be told apart; left and right taskbars get a column of devices.
-- **Languages:** English, العربية, Deutsch, Español, Français, עברית, 日本語, 한국어, Polski, Português (Brasil), Русский, Türkçe, Українська, 简体中文 and 繁體中文. The app follows the Windows display language; *Language* in the menu picks another one. See [Translations](#translations) to add or improve a language.
+- **Transparent taskbar themes** (e.g. Windhawk's Taskbar Styler): turn on *Background* in Settings to keep the text readable over the wallpaper.
+- **Several monitors:** the widget shows on every monitor's taskbar, next to its clock, so it stays visible while a game runs fullscreen. *Monitor* in Settings picks *All*, *Main*, or one display (e.g. *Display 3*).
+- **More display options:** *Stack icons* stacks each icon over its level to save width; *Brand colors* shows known brands in their color (Razer green, HyperX red, ...), level bar included; two devices of the same kind get a tiny caption so they can be told apart; left and right taskbars get a column of devices.
+- **Languages:** English, العربية, Deutsch, Español, Français, עברית, 日本語, 한국어, Polski, Português (Brasil), Русский, Türkçe, Українська, 简体中文 and 繁體中文. The app follows the Windows display language; *Language* in Settings picks another one. See [Translations](#translations) to add or improve a language.
 - **Brand colors:** devices of 15 known brands get their maker's color, with a soft glow and a thin level bar under the
   percentage: Razer green, Logitech blue, SteelSeries orange, Corsair yellow, HyperX / ROG / ZOWIE red, PlayStation,
   Xbox, Samsung, Apple, Jabra, JBL, Cooler Master and Steam. Each color has a dark- and a light-taskbar shade. The brand
   comes from the driver that found the device, then the vendor ID, then the name; colors and rules are in
-  `src/brands.cpp`. Turn it off with *Brand colors* in the menu.
+  `src/brands.cpp`. Turn it off with *Brand colors* in Settings.
 - **Hardware readings (this fork, off by default):** after the batteries, for example
   `CPU 12%  CPU 51W  GPU 4%  GPU 44°  GPU PWR 13%  VRAM 6%  RAM 61%  DISK 2%  SSD 38°  NET↓ 1.2M  NET↑ 80K`.
-  *Hardware on the taskbar* in the menu switches each one on; *Refresh every* picks 1, 2 or 5 seconds (5 by
+  *Hardware* in Settings switches each one on; *Refresh* picks 1, 2 or 5 seconds (5 by
   default, the cheapest). Nothing is sampled while the display is off. The tooltip lists them by name. A temperature turns orange, then red, from 80 / 90 °C for the GPU and 65 / 75 °C
   for the SSD.
   - *CPU power* is the processor package's draw in watts, from its own energy meter (Windows' Energy Metering
@@ -43,13 +43,13 @@ Everything beyond the [README](../README.md): display options, alerts, installin
   Windows only exposes it through a kernel driver. Taskbar widget only; nothing is read in tray-icon mode. Idea
   from [TraySense](https://github.com/DMTWEAKS/TraySense); no code was taken from it.
 - **Off means not read (this fork):** everything you can switch off stops being read, not just hidden:
-  - *Hardware on the taskbar*: each reading's source closes when it is off; GPU and VRAM usage (the costliest,
+  - *Hardware*: each reading's source closes when it is off; GPU and VRAM usage (the costliest,
     they load `pdh.dll`) unload it when both are off.
-  - *Read batteries from*: *Bluetooth devices and earbuds* (Windows' Bluetooth levels, AirPods / Fast Pair /
-    Galaxy Buds / Nothing Ear, GameSir over Bluetooth, and every Bluetooth HID device) and *Xbox controllers*.
+  - Battery sources (Settings → Devices): *Bluetooth* (Windows' Bluetooth levels, AirPods / Fast Pair /
+    Galaxy Buds / Nothing Ear, GameSir over Bluetooth, and every Bluetooth HID device) and *Xbox* (controllers).
     The Bluetooth broadcast listener also stops by itself as soon as no AirPods or Bluetooth
     headset needs it.
-  - A device switched off with *Show on the taskbar* is no longer opened at all; the menu lists it as *not read
+  - A device switched off with *Show* on its page is no longer opened at all; the panel lists it as *not read
     while hidden*. Exception: when it shares a receiver with a device that is still shown (two devices on one
     Logitech receiver), the receiver is still read.
 - **No battery history (this fork):** the original's history window, recording and time-to-empty estimate
@@ -57,20 +57,20 @@ Everything beyond the [README](../README.md): display options, alerts, installin
 
 **Tray icons:** one icon per device with the number drawn in it, plus a "Low battery" notification at 15%. The app switches to this automatically when the taskbar is vertical or can't be found.
 
-**Custom device names:** open the device submenu and select *Rename device...* to set a name
+**Custom device names:** open the device's page and select *Rename* to set a name
 (up to 64 characters). The name is shown in the taskbar widget's tooltip/caption,
-tray tooltip and notifications, and the device menu. Use *Reset to original name*
+tray tooltip and notifications, and the panel. Use *Reset name*
 to restore the driver's name. Names are stored locally in the current user's
 Windows registry (`Software\WirelessBattery`, `DeviceAliases`), using the stable
 device key. Renaming never changes driver matching, protocol queries, or `--list` /
 `--dump` diagnostic output. No account or network access is needed.
 
-Hover for details. Click for the menu: every device (click one to hide or show it), display mode, *Refresh now*, *Start with Windows*, and *Exit*. Levels refresh every 60 seconds (*Check battery every* in the menu changes this), and right away when a device is plugged in or the PC wakes up.
+Hover for details. Click for the panel: every device (click one for its page), and *Refresh*, *Settings* and *Exit*. Levels refresh every 60 seconds (*Check every* in Settings changes this), and right away when a device is plugged in or the PC wakes up.
 
 ## Smart Battery Alerts (experimental)
 
 You can set a **per-device low-battery notification threshold** from each device's
-submenu: **Battery alerts** → *Use default (15%)*, *Disable notifications*,
+page: **Alerts** → *Default (15%)*, *Off*,
 or one of 5%, 10%, 15%, 20%, 25%, 30%, 35%, 40%. The existing 15% default stays
 unchanged unless you choose an override. Settings are stored by device key in
 the current user's Windows registry (`Software\WirelessBattery`, `AlertThresholds`).
@@ -110,11 +110,11 @@ anywhere and run `BatteryHub.exe`.
 This fork updates only from its own repository, `ahizechi/Battery`, and only trusts releases signed
 with its own key (the original project's key is not built in). Official stable Windows builds check
 the latest published stable release in the background, 30 seconds after startup and then once a
-day while the app is running; a failed check also waits a day. Open the
-menu to see **Update available: vX.Y.Z...**, or choose **Check for updates...** yourself.
-Update information appears only in this menu: battery icons, percentages and tooltips stay the
+day while the app is running; a failed check also waits a day. Open
+Settings → App to see **Update to vX.Y.Z**, or choose **Check now** yourself.
+Update information appears only there: battery icons, percentages and tooltips stay the
 same, and automatic checks never show a notification or dialog. Turn off
-**Automatically check for updates** in the menu to disable background checks.
+**Update checks** in Settings to disable background checks.
 
 For an installed copy, click the update entry and **Download and install**. Nothing is installed
 without that click. The app downloads the release's `SHA256SUMS.txt` and its signature, checks the
@@ -152,7 +152,7 @@ BatteryHub.exe --demo     # sample devices of every brand instead of real ones (
 BatteryHub.exe --quit     # close the running instance
 ```
 
-`--list` and `--json` read only the sources switched on under *Read from*.
+`--list` and `--json` read only the battery sources switched on in Settings.
 
 The Linux build uses the same flags with `wireless-battery` instead of `BatteryHub.exe`, and
 also accepts `--help`. `--json` prints a stable array that scripts and bar widgets can parse:
@@ -262,11 +262,11 @@ Every language is a plain UTF-8 text file in [`lang/`](../lang): English on the 
 ```
 @code = it
 @name = Italiano
-Refresh now = Aggiorna ora
+Refresh = Aggiorna
 {name} is at {percent}% = {name} è al {percent}%
 ```
 
-- **Use your own language right away:** choose *Language → Add your own language...* in the menu. It opens `%APPDATA%\WirelessBattery\lang` with `_template.txt`, which lists every phrase. Copy it to e.g. `it.txt`, fill in `@code`, `@name` and the translations, and the language appears in the menu (no restart needed). A file there with the same `@code` as a built-in language replaces its phrases, so you can also fix a single word locally.
+- **Use your own language right away:** choose *Language → Add language* in Settings. It opens `%APPDATA%\WirelessBattery\lang` with `_template.txt`, which lists every phrase. Copy it to e.g. `it.txt`, fill in `@code`, `@name` and the translations, and the language appears in the menu (no restart needed). A file there with the same `@code` as a built-in language replaces its phrases, so you can also fix a single word locally.
 - **Share it with everyone:** open a pull request for the relevant file under this repository’s [language directory](../lang/). The build includes files in that directory automatically.
 - Keep `{placeholders}` as they are, and add `@rtl = 1` for right-to-left scripts. Phrases left empty stay English, so a partial translation is fine.
 - The `--list` and `--dump` output stays English on purpose: it is pasted into GitHub issues.

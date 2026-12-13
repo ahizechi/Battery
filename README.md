@@ -29,10 +29,10 @@ compare its SHA-256 with the release's `SHA256SUMS.txt` ([how releases are signe
 Right-click the readings on the taskbar:
 
 - **Level bars** fill with the charge, turn green while a device charges and red when it runs low.
-- **Battery alerts** warn you before a device dies. Set the threshold per device (15% by default).
-- **Hardware on the taskbar** adds CPU, GPU, memory, disk, network and SSD readings. Each stays off, and is not read
+- **Alerts** warn you before a device dies. Set the threshold per device (15% by default).
+- **Hardware** adds CPU, GPU, memory, disk, network and SSD readings. Each stays off, and is not read
   at all, until you switch it on.
-- **Show as tray icons** gives each device its own icon instead of the taskbar strip.
+- **Show as → Tray icons** gives each device its own icon instead of the taskbar strip.
 - Drag the readings to move them along the taskbar; they keep clear of the taskbar's buttons.
 - Rename, reorder or hide devices, and choose which sources Battery reads.
 

@@ -155,12 +155,13 @@ try {
   Check ((Pixel 200 49) -eq $bg) 'rows rest on the panel colour'
   Hover 200 70
   Check ((Pixel 200 49) -ne $bg) 'hovering a device row highlights it'
-  Hover 160 ($homeH - 28)
+  $settingsX = 118  # the footer's middle button, Settings, after Refresh (buttons fit their labels)
+  Hover $settingsX ($homeH - 28)
   Check ((Pixel 200 49) -eq $bg) 'the highlight leaves the row with the pointer'
-  Check ((Pixel 160 ($homeH - 41)) -ne $bg) 'hovering a footer button highlights it'
+  Check ((Pixel $settingsX ($homeH - 41)) -ne $bg) 'hovering a footer button highlights it'
 
   Write-Host 'Settings'
-  Click 160 ($homeH - 28)
+  Click $settingsX ($homeH - 28)
   $settingsH = Height
   Check ($settingsH -ne $homeH) 'Settings opens from the footer'
   Hover 21 24
@@ -175,13 +176,13 @@ try {
   $before = Setting 'ShowDisconnectedDevices'  # may be absent until first saved
   Click 150 (RowY 1)
   $after = Setting 'ShowDisconnectedDevices'
-  Check ($null -ne $after -and $after -ne $before) 'Devices: "Show disconnected devices" saves when clicked'
+  Check ($null -ne $after -and $after -ne $before) 'Devices: "Show disconnected" saves when clicked'
   Click 150 (RowY 1)
   Check ((Setting 'ShowDisconnectedDevices') -eq [int](-not $after)) 'Devices: a second click turns it back'
 
   Click 150 (RowY 4)
   $pollH = Height
-  Check ($pollH -lt $settingsH) 'Check battery every opens as a short page of buttons'
+  Check ($pollH -lt $settingsH) 'Check every opens as a short page of buttons'
   Hover (ChipX 2 4) 66
   Click (ChipX 2 4) 66
   Check ((Setting 'PollIntervalSeconds') -eq 120) 'the "2 min" button saves 120 seconds'
@@ -195,9 +196,9 @@ try {
   Click 150 (RowY 3)
   Check ((Setting 'BrandColors') -eq [int](-not $after)) 'Taskbar: a second click turns it back'
 
-  Key $VK.End; Key $VK.Enter  # the last Taskbar row is Hardware on the taskbar
+  Key $VK.End; Key $VK.Enter  # the last Taskbar row is Hardware
   $hwH = Height
-  Check ($hwH -ne $settingsH) 'End then Enter opens Hardware on the taskbar'
+  Check ($hwH -ne $settingsH) 'End then Enter opens Hardware'
   $before = [int](Setting 'HardwareReadings')
   Click 75 66
   Check ([int](Setting 'HardwareReadings') -ne $before) 'Hardware: clicking a half-width check box saves it'
@@ -225,8 +226,8 @@ try {
   } else {
     Check $true 'clicking a device opens its page'
     $before = Setting 'AlertThresholds'
-    Key $VK.End; Key $VK.Enter  # Battery alerts
-    Check ((Height) -lt $deviceH) 'Battery alerts opens as a short page of buttons'
+    Key $VK.End; Key $VK.Enter  # Alerts
+    Check ((Height) -lt $deviceH) 'Alerts opens as a short page of buttons'
     $rest = Pixel ((ChipX 3 4) - 26) 133
     Hover (ChipX 3 4) 146
     Check ((Pixel ((ChipX 3 4) - 26) 133) -ne $rest) 'hovering an alert level button highlights it'
@@ -235,7 +236,7 @@ try {
     Check ((Height) -eq $deviceH) 'picking a level returns to the device page'
 
     $before = Setting 'DeviceAliases'
-    Key $VK.End; Key $VK.Up; Key $VK.Enter  # Rename device
+    Key $VK.End; Key $VK.Up; Key $VK.Enter  # Rename
     $edit = [E2E]::FindWindowExW((Panel), [IntPtr]::Zero, 'Edit', [NullString]::Value)
     Check ($edit -ne [IntPtr]::Zero) 'Rename shows a text field'
     [E2E]::SendMessageW($edit, 0x000C, [IntPtr]::Zero, 'E2E test name') | Out-Null
@@ -243,8 +244,8 @@ try {
     Check (((Setting 'DeviceAliases') -join '|') -like '*E2E test name*') 'Save stores the new name'
     Check ((Height) -eq $deviceH) 'Save returns to the device page'
     Key $VK.End; Key $VK.Up; Key $VK.Enter
-    Click 150 154  # Reset to original name
-    Check (-not (((Setting 'DeviceAliases') -join '|') -like '*E2E test name*')) 'Reset to original name removes it'
+    Click 150 154  # Reset name
+    Check (-not (((Setting 'DeviceAliases') -join '|') -like '*E2E test name*')) 'Reset name removes it'
   }
   Key $VK.Esc; Key $VK.Esc; Key $VK.Esc
   Check (Wait-For { (Panel) -eq [IntPtr]::Zero }) 'Esc closes the panel from home'
