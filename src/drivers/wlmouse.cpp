@@ -9,10 +9,15 @@
 // github.com/Zelozzzz/dorsal (src/dorsal/models.py). A860 was polled before as an unnamed cable.
 // Beast MAX: A880 receiver; A881 is its USB cable (an owner's --dump while charging, 19 Nov 2026), with the
 // same FFFF:0000 65-byte collection on interface 2. Without it a charging Beast MAX read as asleep.
+// Beast X Mini Pro cable (A869) and the WLMouse 1K receiver (A882, shared by several models): tested on
+// hardware by an owner with this exact 0x83 query (issue #342). The 1K receiver stays silent while the
+// mouse is paired to its 8K receiver, so both receivers plugged in do not list the mouse twice.
 // Read-only status query on the vendor collection (usage page FFFF, 65-byte feature report 0):
 //   SET_FEATURE [00][00][00][02][02][00][83][00 ...], then GET_FEATURE report 0 until
 //   [00][status][00][02][02][00][83][charging][battery%]; status A1 / A2 = answered, A0 = mouse asleep.
-//   No checksum. The receiver answers for the mouse; a silent receiver means the mouse is asleep or off.
+//   Any non-zero charging byte means charging (HaloBattery reads it as a boolean). No checksum.
+// A reply over the cable means the mouse is on USB power even when its charging byte is 0: it stops
+// charging once full, so it is shown as charging below 100% and as fully charged at 100%. The receiver answers for the mouse; a silent receiver means the mouse is asleep or off.
 // From github.com/djnawara/mouse-gauge (verified on a Beast X 8K through its A883 receiver) and
 // github.com/Waturus/HaloBattery (providers/wlmouse.py; A880 receiver confirmed on hardware).
 // Not handled: A887 / A888 (Beast X 4K / original Beast X). The sources disagree on their protocol
@@ -32,16 +37,19 @@ const Model kModels[] = {
     { 0xA879, false, L"WLMouse Sword X 8K", 0xA878 },
     { 0xA884, false, L"WLMouse Beast X 8K", 0xA883 },
     { 0xA861, false, L"WLMouse Beast G", 0xA860 },
+    { 0xA869, false, L"WLMouse Beast X Mini Pro", 0xA868 },  // cable (issue #342)
     { 0xA866, false, L"WLMouse mouse", 0 },
     { 0xA867, false, L"WLMouse mouse", 0 },
     { 0xA871, false, L"WLMouse Beast X Pro", 0xA870 },  // cable; tested on the charging Beast X Pro
     { 0xA881, false, L"WLMouse Beast MAX", 0xA880 },  // cable; seen on a charging Beast MAX (FFFF:0000, iface 2)
+    { 0xA886, false, L"WLMouse Beast X Mini", 0xA885 },  // cable (seen on hardware)
     { 0xA856, true, L"WLMouse Beast X V2", 0 },  // 8K receiver; seen with a Beast X V2 Max
     { 0xA860, true, L"WLMouse Beast G", 0 },  // 8K receiver
     { 0xA868, true, L"WLMouse Beast X Mini Pro", 0 },
     { 0xA870, true, L"WLMouse Beast X Pro", 0 },
     { 0xA878, true, L"WLMouse Sword X 8K", 0 },
     { 0xA880, true, L"WLMouse Beast MAX", 0 },
+    { 0xA882, true, L"WLMouse mouse", 0 },  // 1K receiver, shared by several models (issue #342)
     { 0xA883, true, L"WLMouse Beast X 8K", 0 },
     { 0xA885, true, L"WLMouse Beast X Mini", 0 },
 };
@@ -64,7 +72,7 @@ Reply Query(HidDev& d, int& pct, bool& charging) {
             if (r[1] != 0xA1 && r[1] != 0xA2) continue;  // still our own request echoed back
             if (r[8] > 100) return Reply::None;
             pct = r[8];
-            charging = r[7] == 0x01;
+            charging = r[7] != 0x00;
             return Reply::Battery;
         }
     }
@@ -100,7 +108,8 @@ void PollWlmouse(PollContext& ctx) {
                 s.asleep = true;  // shown with the last known value
             } else {
                 s.percent = pct;
-                s.charging = charging;
+                s.charging = charging || !m.receiver;  // on the cable it is on power
+                s.full = !m.receiver && pct >= 100;
             }
             ctx.Add(s, kVid, m.pid);
             if (m.receiverPid) ctx.Claim(kVid, m.receiverPid);  // same mouse, already listed via its cable

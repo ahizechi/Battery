@@ -10,6 +10,7 @@
 #define ____FIReference_1_boolean_INTERFACE_DEFINED__
 #endif
 #include "drivers.h"
+#include "../coarse_level.h"
 
 #include <roapi.h>
 #include <winstring.h>
@@ -21,6 +22,10 @@ using ABI::Windows::System::Power::BatteryStatus;
 } } } }
 #include <windows.devices.power.h>
 #include <windows.gaming.input.h>
+
+#ifdef _MSC_VER
+using __FIReference_1_INT32 = __FIReference_1_int;  // the MSVC SDK name (PR #632)
+#endif
 
 namespace {
 
@@ -50,10 +55,6 @@ IRawGameControllerStatics* Statics() {
     return statics;
 }
 
-// Vendors whose controllers report a real battery through Windows.Gaming.Input:
-// Microsoft, and GameSir in Xbox (GIP) mode (e.g. G7 Pro on its receiver, 3537:105E).
-bool WgiVendor(UINT16 vid) { return vid == 0x045E || vid == 0x3537; }
-
 // Adds Xbox controllers with a real percentage. Returns how many were added; `thirdParty` counts
 // the non-Microsoft ones among them.
 int PollWgi(PollContext& ctx, int& thirdParty) {
@@ -74,7 +75,7 @@ int PollWgi(PollContext& ctx, int& thirdParty) {
         if (ctx.IsClaimed(vid, pid)) { Release(raw); continue; }  // a vendor driver already reads this pad
         IGameControllerBatteryInfo* info = nullptr;
         IBatteryReport* report = nullptr;
-        if (WgiVendor(vid) && SUCCEEDED(raw->QueryInterface(__uuidof(IGameControllerBatteryInfo), (void**)&info)) && info &&
+        if (coarse_level::WgiHasRealBattery(vid, pid) && SUCCEEDED(raw->QueryInterface(__uuidof(IGameControllerBatteryInfo), (void**)&info)) && info &&
             SUCCEEDED(info->TryGetBatteryReport(&report)) && report) {
             __FIReference_1_INT32 *rem = nullptr, *full = nullptr;
             report->get_RemainingCapacityInMilliwattHours(&rem);
@@ -101,6 +102,8 @@ int PollWgi(PollContext& ctx, int& thirdParty) {
                 }
                 // GIP reports a generic "Xbox One Game Controller" for third-party pads.
                 if (vid == 0x3537) s.name = L"GameSir controller";
+                if (vid == 0x2DC8)
+                    s.name = pid == 0x2072 ? L"8BitDo Ultimate 3 Controller for Xbox" : L"8BitDo controller";
                 s.kind = DeviceKind::Gamepad;
                 s.via = L"Xbox Wireless / Bluetooth";
                 s.percent = Clamp100(r * 100 / f);
@@ -171,11 +174,14 @@ void PollXInput(PollContext& ctx) {
         // Pads a vendor driver already reads (e.g. the GameSir Cyclone Pro dongle, which XInput
         // reports as a "Full" Xbox 360 pad) are skipped.
         XInputCapsEx cx{};
-        if (api.capsEx && api.capsEx(1, user, 0, &cx) == ERROR_SUCCESS && cx.vid && ctx.IsClaimed(cx.vid, cx.pid)) continue;
+        const bool knownPad = api.capsEx && api.capsEx(1, user, 0, &cx) == ERROR_SUCCESS && cx.vid;
+        if (knownPad && ctx.IsClaimed(cx.vid, cx.pid)) continue;
+        // An Xbox 360-protocol pad (third-party pads in XInput mode) is never among the precise ones.
+        const bool coarseOnly = knownPad && !coarse_level::WgiHasRealBattery(cx.vid, cx.pid);
         XINPUT_BATTERY_INFORMATION pad{};
         const bool hasPad = query(user, BATTERY_DEVTYPE_GAMEPAD, pad);
         for (BYTE type : { (BYTE)BATTERY_DEVTYPE_GAMEPAD, (BYTE)BATTERY_DEVTYPE_HEADSET }) {
-            if (type == BATTERY_DEVTYPE_GAMEPAD && (btXbox || precise > 0)) continue;  // already shown precisely
+            if (type == BATTERY_DEVTYPE_GAMEPAD && (btXbox || precise > 0) && !coarseOnly) continue;  // already shown precisely
             if (type == BATTERY_DEVTYPE_HEADSET && skipHeadset) continue;
             XINPUT_BATTERY_INFORMATION bi{};
             if (type == BATTERY_DEVTYPE_GAMEPAD) {
@@ -195,12 +201,10 @@ void PollXInput(PollContext& ctx) {
             s.name = type == BATTERY_DEVTYPE_GAMEPAD ? L"Xbox controller " + std::to_wstring(user + 1) : L"Xbox headset";
             s.kind = type == BATTERY_DEVTYPE_GAMEPAD ? DeviceKind::Gamepad : DeviceKind::Headset;
             s.via = L"Xbox Wireless";
-            switch (bi.BatteryLevel) {
-                case BATTERY_LEVEL_EMPTY:  s.percent = 5;   s.levelText = L"Empty";  break;
-                case BATTERY_LEVEL_LOW:    s.percent = 25;  s.levelText = L"Low";    break;
-                case BATTERY_LEVEL_MEDIUM: s.percent = 60;  s.levelText = L"Medium"; break;
-                default:                   s.percent = 100; s.levelText = L"Full";   break;
-            }
+            // Only a coarse level: shown as text ("Medium"), the percentage just fills the bar.
+            const coarse_level::Coarse level = coarse_level::FromXInput(bi.BatteryLevel);
+            s.percent = level.percent;
+            s.levelText = level.text;
             ctx.out.push_back(s);
         }
     }

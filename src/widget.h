@@ -45,6 +45,8 @@ struct MonitorOption {
 };
 // The monitors other than the main one that have a horizontal taskbar (empty with one monitor).
 std::vector<MonitorOption> OtherMonitors();
+// The Segoe Fluent Icons glyph the strip uses for a kind of device (also shown in the click panel).
+wchar_t GlyphFor(DeviceKind kind, bool bluetooth);
 // Re-checks the taskbar layout and moves the widget if needed; call about once a second.
 // Returns false when the taskbar it was attached to is gone.
 bool Reposition();

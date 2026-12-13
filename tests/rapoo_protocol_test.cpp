@@ -1,3 +1,4 @@
+// unit: protocol parsing over captured reports; the devices are reached only through HID or Bluetooth.
 #include "../src/drivers/rapoo_protocol.h"
 
 #include <cassert>
@@ -89,6 +90,11 @@ int main() {
     const std::vector<std::uint8_t> vt1ProMaxCable = { 0xBB, 0xB0, 0x71, 0x84, 0x03, 0x02, 0x5F };
     assert(Rapoo::DecodeBattery(vt1ProMaxCable.data(), vt1ProMaxCable.size(), b, legacyProfile));
     assert(b.percent == 95 && b.charging);
+
+    // VT9 Pro (24AE:185A receiver), passive capture on FF00:0002; the mouse showed 65% at the time.
+    const std::vector<std::uint8_t> vt9ProReceiver = { 0xBB, 0xB0, 0x42, 0x20, 0x03, 0x01, 0x41 };
+    assert(Rapoo::DecodeBattery(vt9ProReceiver.data(), vt9ProReceiver.size(), b, legacyProfile));
+    assert(b.percent == 65 && !b.charging);
 
     for (std::size_t size = 0; size < 9; size++)
         assert(!Rapoo::DecodeBattery(captured.data(), size, b));

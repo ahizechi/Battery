@@ -75,3 +75,40 @@ void PollSteelSeriesElite(PollContext& ctx) {
     s.charging = charging || power == 0x02;
     ctx.Add(s, kVid, kPid);
 }
+
+// SteelSeries Arctis Nova Pro Omni (base station 1038:2290; 2270 is listed with it): the same 01 B0 status block on
+// the FFC0:0001 collection, read differently: [6] headset level (99 = full), [14] 08 = headset linked, [15] 01 = off,
+// 02 = charging. From Linux-Arctis-Manager. Untested here.
+void PollSteelSeriesOmni(PollContext& ctx) {
+    for (USHORT pid : { (USHORT)0x2290, (USHORT)0x2270 }) {
+        if (ctx.IsClaimed(kVid, pid)) continue;
+        for (const HidColl* c : ctx.Find(kVid, pid, [](const HidColl& c) { return c.page() == 0xFFC0 && c.usage() == 0x0001 && c.outLen() > 0; })) {
+            HidDev d;
+            if (!d.Open(*c)) continue;
+            d.Flush();
+            std::vector<BYTE> req(64, 0);
+            req[0] = 0x01;
+            req[1] = 0xB0;
+            if (!d.Write(req)) continue;
+            std::vector<BYTE> r;
+            bool got = false;
+            ULONGLONG end = GetTickCount64() + 1000;
+            for (;;) {
+                int left = (int)((LONGLONG)end - (LONGLONG)GetTickCount64());
+                if (left <= 0 || d.Read(r, left) < 0) break;
+                if (r.size() >= 17 && r[0] == 0x01 && r[1] == 0xB0) { got = true; break; }
+            }
+            if (!got) continue;
+            DeviceStatus s;
+            s.key = L"steelseries:" + Hex4(pid);
+            s.name = L"SteelSeries Arctis Nova Pro Omni";
+            s.kind = DeviceKind::Headset;
+            s.via = L"Base station";
+            s.connected = r[14] == 0x08 && r[15] != 0x01;
+            s.charging = r[15] == 0x02;
+            if (s.connected) s.percent = r[6] >= 99 ? 100 : r[6];
+            ctx.Add(s, kVid, pid);
+            break;
+        }
+    }
+}

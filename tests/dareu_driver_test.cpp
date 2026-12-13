@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Exercise the real driver with a simulated transport; no hardware commands are sent.
 #include "../src/drivers/drivers.h"
 
@@ -80,6 +81,8 @@ int HidDev::Read(std::vector<BYTE>& out, int timeoutMs) {
     pending.erase(pending.begin());
     return (int)out.size();
 }
+// The Togran, A84 and A950 Wing paths never match these collections.
+bool HidDev::Write(const std::vector<BYTE>&, int) { assert(false); return false; }
 std::wstring Hex4(USHORT v) {
     wchar_t text[8];
     swprintf(text, 8, L"%04X", v);
@@ -205,6 +208,26 @@ int main() {
 
     ctx = Context(0x1090);
     ctx.colls.push_back(ctx.colls[0]);
+    PollDareu(ctx);
+    assert(ctx.out.empty() && opens == 0 && sends == 0);
+
+    // iRocks M31R (14A5:C009): the same Compx pair; its interface number is not checked.
+    ctx = Context();
+    ctx.colls = { Collection(true, 0xC009), Collection(false, 0xC009) };
+    for (auto& c : ctx.colls) {
+        c.vid = 0x14A5;
+        c.iface = 2;
+    }
+    replies = { Reply(73, 1) };
+    PollDareu(ctx);
+    assert(ctx.out.size() == 1 && ctx.IsClaimed(0x14A5, 0xC009));
+    assert(ctx.out[0].name == L"iRocks M31R" && ctx.out[0].key == L"dareu:14A5:C009");
+    assert(ctx.out[0].via == L"2.4 GHz receiver" && ctx.out[0].percent == 73 && ctx.out[0].charging);
+    assert(sends == 1 && queriedPids[0] == 0xC009);
+    ctx = Context();
+    ctx.colls = { Collection(true, 0xC009), Collection(false, 0xC009) };
+    for (auto& c : ctx.colls) c.vid = 0x14A5;
+    ctx.colls[1].caps.FeatureReportByteLength = 8;  // the FF04-style 8-byte feature report is not the query channel
     PollDareu(ctx);
     assert(ctx.out.empty() && opens == 0 && sends == 0);
 

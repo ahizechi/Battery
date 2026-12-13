@@ -1,3 +1,4 @@
+// unit: Bluetooth deduplication over synthetic container IDs; real ones need paired controllers.
 // Test the exact Bluetooth deduplication logic used by PollBluetooth with synthetic
 // Windows device-container IDs. No Xbox controllers or Win32 API mocking required.
 #include "../src/drivers/bluetooth_identity.h"
@@ -80,6 +81,22 @@ int main() {
     assert(AddIfDistinct(vendor, Bt(L"{CCCCCCCC}", L"Other wireless keyboard", 95)));
     assert(vendor.size() == 2);
 
+    // A headset on its USB cable (vendor driver) that the user renamed in Windows' Bluetooth settings:
+    // the model name plus " - owner". Case differences are ignored too.
+    std::vector<DeviceStatus> renamed;
+    DeviceStatus cable = Bt(L"x", L"Jabra Evolve3 85", 96);
+    cable.key = L"jabra:253F";
+    cable.via = L"USB cable";
+    renamed.push_back(cable);
+    assert(!AddIfDistinct(renamed, Bt(L"{DDDDDDDD}", L"Jabra Evolve3 85 - Office", 49)));
+    assert(!AddIfDistinct(renamed, Bt(L"{EEEEEEEE}", L"JABRA EVOLVE3 85", 49)));
+    // Only " - " marks a rename: another model sharing the start of the name is a different device.
+    assert(AddIfDistinct(renamed, Bt(L"{FFFFFFFF}", L"Jabra Evolve3 85 Pro", 60)));
+    assert(AddIfDistinct(renamed, Bt(L"{12121212}", L"Jabra Evolve3", 60)));
+    // A Bluetooth entry never hides another Bluetooth entry by name, renamed or not.
+    assert(AddIfDistinct(renamed, Bt(L"{34343434}", L"Jabra Evolve3 85 Pro - Office", 60)));
+    assert(renamed.size() == 4);
+
     // Physical identity is stronger than a display name, even across sources.
     std::vector<DeviceStatus> colliding;
     existing.key = L"bt:{CCCCCCCC}";
@@ -89,5 +106,5 @@ int main() {
     assert(!AddIfDistinct(colliding, Bt(L"{CCCCCCCC}", L"Xbox Wireless Controller", 95)));
     assert(colliding.size() == 1);
 
-    std::puts("Xbox Bluetooth identity regression tests passed (two controllers, same ID, vendor fallback, JBL).");
+    std::puts("Xbox Bluetooth identity regression tests passed (two controllers, same ID, vendor fallback, renamed headset, JBL).");
 }

@@ -1,3 +1,4 @@
+// unit: alias storage encoding; the tray app names only plugged-in devices.
 // Portable tests for custom display names and lossless REG_MULTI_SZ encoding.
 #include "../src/device_aliases.h"
 

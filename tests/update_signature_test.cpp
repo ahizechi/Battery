@@ -1,3 +1,4 @@
+// unit: release signature checks with a throwaway key; real releases need the release key.
 // Release signature checks against a real signature from scripts/sign-release.ps1, made with a
 // throwaway test key (not the release key) over the list below.
 #include "../src/update_signature.h"

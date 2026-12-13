@@ -1,13 +1,16 @@
 // Razer BlackShark headsets with their own vendor protocol (not the 90-byte Razer feature report).
 //
-// BlackShark V3 / V3 Pro (1532:0576/0577 V3 Pro, 0579/057A V3), interface 5; V3 X further down.
+// BlackShark V3 / V3 Pro (1532:0576/0577 V3 Pro, 0579/057A V3, 0A4E/0A55 V3 Pro for Xbox), interface 5;
+// V3 X further down.
 // 64-byte output report 02: [02][00][60][00 00][00][size][00 00][dir][class][sub][argc][args]..
 // [62] = XOR of bytes 0..61. GET battery = class 21 -> reply args [level %][charging].
 // The headset drops its 2.4 GHz link if the battery is queried every few seconds, so it is asked at
 // most once every 5 minutes and the last reading is reused in between.
 // Protocol from OpenRazer PR #2794 (docs/v3_pro_protocol.md) and github.com/ReedME/omarchy-blackshark-v3.
 //
-// BlackShark V2 Pro (2020), 2.4 GHz receiver 1532:0528, uses feature report FF on FF00:0001.
+// BlackShark V2 Pro (2020), receiver 1532:0528, and Barracuda X (2021), receiver 1532:0536,
+// use the same Avnera battery query via 64-byte feature report FF on interface 3, FF00:0001.
+// The Barracuda X reply header, voltage and percentage were confirmed on its 2.4 GHz receiver.
 // Request from https://github.com/openrazer/openrazer/issues/1280#issuecomment-1094116217.
 // Reply and power states documented in https://github.com/HeyOkay/HaloBattery/blob/main/providers/blackshark2020.py.
 //
@@ -30,8 +33,10 @@
 // on for one query and off again afterwards, like the BlackShark V2 Pro. The headset does not answer when it
 // is off, out of range or in Bluetooth mode. Customer data GET (group 08, body 03 <cmd> 00 00), reply op 01:
 // cmd 21 = battery 0-100, cmd 2A = cable (00 / 01).
+// Query rounds are rate-limited by razer_barracuda_gate.h (headset going mute until replugged, see there).
 // Protocol from github.com/mehdibouchami/razer-barracuda-x-battery (YS-Tech framing) and
 // github.com/nightdevx/barracuda-x-battery (checked on a 1532:0550 receiver).
+// 1532:054E uses the same collection and protocol, verified on real hardware.
 //
 // The later receiver revision 1532:0552 ("Barracuda X 2.4", vendor collection FF00:0000) has a Macronix bridge
 // with report id 01 and no CRC or 'O' / 'F' acknowledgement. It is put in app mode first: [01 40] -> [01 40 01 01].
@@ -39,10 +44,14 @@
 // inside are the same as on 0550. Framing from github.com/KhromotozzDevOut/razer-barracuda-battery-tray and
 // issue #277.
 #include "drivers.h"
+#include "razer_barracuda_gate.h"
 
 #include <algorithm>
 #include <iterator>
 #include <map>
+
+// The clock the Barracuda X (2022) gate runs on; tests replace it.
+ULONGLONG (*RazerHeadsetClock)() = [] { return (ULONGLONG)GetTickCount64(); };
 
 namespace {
 
@@ -75,9 +84,12 @@ bool Get(HidDev& d, BYTE cls, std::vector<BYTE>& reply) {
 struct Cached { ULONGLONG at = 0; DeviceStatus status; bool valid = false; };
 std::map<USHORT, Cached> g_cache;
 
-const wchar_t* Name(USHORT pid) { return (pid == 0x0576 || pid == 0x0577) ? L"Razer BlackShark V3 Pro" : L"Razer BlackShark V3"; }
+const wchar_t* Name(USHORT pid) {
+    if (pid == 0x0A4E || pid == 0x0A55) return L"Razer BlackShark V3 Pro for Xbox";
+    return (pid == 0x0576 || pid == 0x0577) ? L"Razer BlackShark V3 Pro" : L"Razer BlackShark V3";
+}
 // The lower id of each pair is the USB cable, the higher one the wireless receiver (0579 cable / 057A receiver).
-bool Cable(USHORT pid) { return pid == 0x0576 || pid == 0x0579; }
+bool Cable(USHORT pid) { return pid == 0x0576 || pid == 0x0579 || pid == 0x0A4E; }
 
 // ---- BlackShark V2 HyperSpeed: MediaTek vendor HID (NOT V2 Pro PA protocol) ----------------------
 // Based on justik13/razer-blackshark-v2-hyperspeed-webhid (MIT).
@@ -105,17 +117,22 @@ std::vector<BYTE> HsQueryFrame(BYTE cmd, BYTE seq) {
 
 // The Win32 HID layer returns the report ID in r[0] for numbered reports.
 // WebHID's payload offsets are therefore shifted by one here.
-bool ParseHsReply(const std::vector<BYTE>& r, BYTE cmd, BYTE seq, int& value) {
+bool ParseHsReply(const std::vector<BYTE>& r, BYTE cmd, BYTE seq, int& value, bool chroma = false) {
     if (r.size() < 64 || r[0] != 0x02 || r[2] != seq || r[10] != cmd || r[12] < 1) return false;
     BYTE checksum = 0;
     for (int i = 1; i < 62; ++i) checksum ^= r[i];
     if (checksum != r[62]) return false;
+    // Chroma uses the fixed 0x60 transaction ID. Check the whole reply header to
+    // reject stale events, receiver replies and error status (no headset online).
+    if (chroma && (r[1] != 0x02 || r[3] != 0 || r[4] != 0 || r[5] != 0 ||
+                   r[6] != 0x05 || r[7] != 0 || r[8] != 0x80 || r[9] != 0x80 ||
+                   r[11] != 0x01 || r[12] != 0x01)) return false;
     value = r[13];
     return true;
 }
 
-int HsQuery(HidDev& d, BYTE cmd) {
-    const BYTE seq = NextHsSeq();
+int HsQuery(HidDev& d, BYTE cmd, bool chroma = false) {
+    const BYTE seq = chroma ? 0x60 : NextHsSeq();
     d.Flush();
     if (!d.Write(HsQueryFrame(cmd, seq))) return -1;
     const ULONGLONG end = GetTickCount64() + 650;
@@ -124,7 +141,7 @@ int HsQuery(HidDev& d, BYTE cmd) {
         int remaining = static_cast<int>(end - GetTickCount64());
         if (d.Read(r, remaining) < 0) break;
         int value = -1;
-        if (ParseHsReply(r, cmd, seq, value)) return value;
+        if (ParseHsReply(r, cmd, seq, value, chroma)) return value;
     }
     return -1;
 }
@@ -174,14 +191,42 @@ void PollBlackSharkV2HyperSpeed(PollContext& ctx) {
     }
 }
 
-void PollBlackSharkV2Pro2020(PollContext& ctx) {
-    constexpr USHORT vid = 0x1532, pid = 0x0528;
+// Barracuda X Chroma (1532:0574): verified 0x60 / GET 21, 2A protocol.
+// Device captures: tochtlani/synapseless PROTOCOL.md and itayavra/batterywatch#55.
+// The receiver exposes FF14:0001 on interface 3. The headset does not answer when off.
+void PollBarracudaXChroma(PollContext& ctx) {
+    constexpr USHORT vid = 0x1532, pid = 0x0574;
+    if (ctx.IsClaimed(vid, pid)) return;
+    auto colls = ctx.Find(vid, pid, [](const HidColl& c) {
+        return c.iface == 3 && c.page() == 0xFF14 && c.usage() == 0x0001 &&
+               c.outLen() >= 64 && c.inLen() >= 64;
+    });
+    for (const HidColl* c : colls) {
+        HidDev d;
+        if (!d.Open(*c)) continue;
+        const int level = HsQuery(d, 0x21, true);
+        if (level < 0 || level > 100) continue;
+        const int charge = HsQuery(d, 0x2A, true);
+        DeviceStatus s;
+        s.key = L"barracuda:" + Hex4(pid);
+        s.name = L"Razer Barracuda X Chroma";
+        s.kind = DeviceKind::Headset;
+        s.via = L"2.4 GHz receiver";
+        s.percent = level;
+        s.charging = charge == 1;
+        ctx.Add(s, vid, pid);
+        return;
+    }
+}
+
+void PollRazerAvneraHeadset(PollContext& ctx, USHORT pid, const wchar_t* name, const wchar_t* key, int iface = 3) {
+    constexpr USHORT vid = 0x1532;
     constexpr int reportLen = 64, maxReads = 5;
     constexpr BYTE reply[] = { 0xFF, 0x0F, 0x05, 0xFE, 0x12, 0x04, 0x1F, 0x08, 0x05 };
     constexpr BYTE stale[] = { 0xFF, 0x01, 0x00, 0xFE, 0x12, 0x04, 0x1F, 0x08, 0x05 };
     if (ctx.IsClaimed(vid, pid)) return;
-    auto colls = ctx.Find(vid, pid, [](const HidColl& c) {
-        return c.iface == 3 && c.page() == 0xFF00 && c.usage() == 0x0001 && c.featLen() == reportLen;
+    auto colls = ctx.Find(vid, pid, [iface](const HidColl& c) {
+        return c.iface == iface && c.page() == 0xFF00 && c.usage() == 0x0001 && c.featLen() == reportLen;
     });
     for (const HidColl* c : colls) {
         HidDev d;
@@ -198,15 +243,16 @@ void PollBlackSharkV2Pro2020(PollContext& ctx) {
             if (!fresh && !offline) continue;
 
             DeviceStatus s;
-            s.key = L"blackshark:" + Hex4(pid);
-            s.name = L"Razer BlackShark V2 Pro (2020)";
+            s.key = key;
+            s.name = name;
             s.kind = DeviceKind::Headset;
             s.via = L"2.4 GHz receiver";
             s.millivolts = fresh ? (r[12] << 8) | r[13] : 0;
             s.connected = s.millivolts != 0;
             if (s.connected) {
                 s.charging = r[11] == 0x09;
-                // The receiver can jump to 80% as soon as charging starts, even from 10%.
+                s.full = r[11] == 0x06;  // charged (Nari power state, HaloBattery / BrimDeck)
+                // A BlackShark receiver can jump to 80% as soon as charging starts, even from 10%.
                 if (!s.charging && r[14] <= 100) s.percent = r[14];
             }
             ctx.Add(s, vid, pid);
@@ -257,25 +303,28 @@ int PaQuery(HidDev& d, BYTE cmd) {
     return value;
 }
 
+// The BlackShark V2 Pro for Xbox (dongle 0A49) takes the same exchange on the same collection, as
+// BatteryTray (github.com/WilsonMerlo/BatteryTray, RazerHeadsetProtocol.cs) reads it on that receiver; untested here.
 void PollBlackSharkV2Pro2023(PollContext& ctx) {
-    const USHORT pid = 0x0555;
-    if (ctx.IsClaimed(0x1532, pid)) return;
-    auto colls = ctx.Find(0x1532, pid, [](const HidColl& c) { return c.page() == 0xFF00 && c.outLen() >= 64 && c.inLen() >= 16; });
-    for (const HidColl* c : colls) {
-        HidDev d;
-        if (!d.Open(*c)) continue;
-        int level = PaQuery(d, 0x21);
-        if (level < 0 || level > 100) continue;
-        int charging = PaQuery(d, 0x2A);
-        DeviceStatus s;
-        s.key = L"blackshark:" + Hex4(pid);
-        s.name = L"Razer BlackShark V2 Pro (2023)";
-        s.kind = DeviceKind::Headset;
-        s.via = L"2.4 GHz receiver";
-        s.percent = level;
-        s.charging = charging > 0;
-        ctx.Add(s, 0x1532, pid);
-        return;
+    for (USHORT pid : { (USHORT)0x0555, (USHORT)0x0A49 }) {
+        if (ctx.IsClaimed(0x1532, pid)) continue;
+        auto colls = ctx.Find(0x1532, pid, [](const HidColl& c) { return c.page() == 0xFF00 && c.outLen() >= 64 && c.inLen() >= 16; });
+        for (const HidColl* c : colls) {
+            HidDev d;
+            if (!d.Open(*c)) continue;
+            int level = PaQuery(d, 0x21);
+            if (level < 0 || level > 100) continue;
+            int charging = PaQuery(d, 0x2A);
+            DeviceStatus s;
+            s.key = L"blackshark:" + Hex4(pid);
+            s.name = pid == 0x0A49 ? L"Razer BlackShark V2 Pro (Xbox)" : L"Razer BlackShark V2 Pro (2023)";
+            s.kind = DeviceKind::Headset;
+            s.via = L"2.4 GHz receiver";
+            s.percent = level;
+            s.charging = charging > 0;
+            ctx.Add(s, 0x1532, pid);
+            break;
+        }
     }
 }
 
@@ -370,6 +419,7 @@ public:
     bool RemoteMode(bool on) {
         std::vector<BYTE> f;
         if (!Command(0x0E, { 0x02, 0xE1, (BYTE)(on ? 1 : 0) })) return false;
+        if (on) remoteSent_ = true;
         BYTE seq = seq_;
         return Await([seq](const std::vector<BYTE>& r) { return r.size() >= 13 && r[10] == 0x0E && r[11] == (BYTE)(0x80 | seq); }, 800, f) &&
                f[12] == 0;
@@ -382,39 +432,97 @@ public:
         bool ok = Await([cmd](const std::vector<BYTE>& r) { return r.size() >= 13 && r[2] == 0x08 && r[10] == cmd && r[11] == 0x01; }, 1000, f);        return (ok && f[12] >= 1 && f.size() >= 14) ? f[13] : -1;
     }
 
+    // Remote mode on reached the receiver, acknowledged or not: it must be switched off again.
+    bool RemoteSent() const { return remoteSent_; }
+
 private:
     static constexpr BYTE kMagic[2] = { 0x50, 0x49 };
     HidDev dev_;
     std::vector<BYTE> stream_;
     BYTE seq_ = 0;
-    bool macronix_ = false;
+    bool macronix_ = false, remoteSent_ = false;
 };
 
+// One query round. Returns false when the headset did not answer (off, out of range, Bluetooth mode). Remote
+// mode is switched off again whenever the request to switch it on reached the receiver, even unacknowledged:
+// a receiver left forwarding to the headset is what the "goes mute until replugged" reports point at.
+bool QueryBarracudaX(const HidColl& c, USHORT pid, DeviceStatus& s) {
+    BarracudaLink link;
+    if (!link.Open(c, pid == 0x0552)) return false;
+    int level = -1, cable = -1;
+    if (link.RemoteMode(true)) {
+        level = link.Get(0x21);
+        if (level >= 0 && level <= 100) cable = link.Get(0x2A);
+    }
+    if (link.RemoteSent()) link.RemoteMode(false);
+    if (level < 0 || level > 100) return false;
+    s = DeviceStatus{};
+    s.key = L"barracuda:" + Hex4(pid);
+    s.name = L"Razer Barracuda X (2022)";
+    s.kind = DeviceKind::Headset;
+    s.via = L"2.4 GHz receiver";
+    s.percent = level;
+    s.charging = cable == 1;
+    return true;
+}
+
+// The receiver is claimed whenever it is present, so the generic HID fallback never probes it, and it is only
+// queried when barracuda::Gate allows it. Between rounds the last reading is reported again; while backing off
+// after a failed round it is reported as asleep, which keeps the last level dimmed.
 void PollBarracudaX(PollContext& ctx) {
-    for (USHORT pid : { (USHORT)0x0550, (USHORT)0x0552 }) {
+    struct Receiver {
+        barracuda::Gate gate;
+        DeviceStatus last;
+        bool haveLast = false;
+    };
+    static std::map<std::wstring, Receiver> receivers;  // by HID path: a replugged receiver starts over
+    static bool polled = false;
+    const bool appRunning = polled;
+    polled = true;
+
+    std::vector<std::wstring> paths;  // every receiver collection seen this poll
+    for (USHORT pid : { (USHORT)0x054E, (USHORT)0x0550, (USHORT)0x0552 }) {
         if (ctx.IsClaimed(0x1532, pid)) continue;
-        const bool macronix = pid == 0x0552;
-        const USHORT usage = macronix ? 0x0000 : 0x0001;
+        bool present = false;
+        for (const auto& c : ctx.colls) present |= c.vid == 0x1532 && c.pid == pid;
+        if (!present) continue;
+        ctx.Claim(0x1532, pid);
+        const USHORT usage = pid == 0x0552 ? 0x0000 : 0x0001;
         auto colls = ctx.Find(0x1532, pid, [usage](const HidColl& c) { return c.page() == 0xFF00 && c.usage() == usage && c.outLen() >= 64 && c.inLen() >= 64; });
-        for (const HidColl* c : colls) {
-            BarracudaLink link;
-            if (!link.Open(*c, macronix)) continue;
-            if (!link.RemoteMode(true)) continue;  // receiver without a connected headset (off, out of range, Bluetooth mode)
-            int level = link.Get(0x21);
-            int cable = level >= 0 ? link.Get(0x2A) : -1;
-            link.RemoteMode(false);
-            if (level < 0 || level > 100) continue;
-            DeviceStatus s;
-            s.key = L"barracuda:" + Hex4(pid);
-            s.name = L"Razer Barracuda X (2022)";
-            s.kind = DeviceKind::Headset;
-            s.via = L"2.4 GHz receiver";
-            s.percent = level;
-            s.charging = cable == 1;
+        if (colls.empty()) continue;
+
+        const HidColl& c = *colls.front();
+        paths.push_back(c.path);
+        Receiver& rx = receivers[c.path];
+        const ULONGLONG now = RazerHeadsetClock();
+        rx.gate.Seen(now, appRunning);
+        auto reportLast = [&](bool stale) {
+            if (!rx.haveLast) return;
+            DeviceStatus s = rx.last;
+            if (stale && s.connected) {
+                s.asleep = true;
+                s.percent = -1;
+            }
             ctx.Add(s, 0x1532, pid);
-            break;
+        };
+        if (!rx.gate.MayQuery(now)) {
+            reportLast(rx.gate.BackingOff(now));
+            continue;
+        }
+        rx.gate.Begin(now);
+        DeviceStatus s;
+        if (QueryBarracudaX(c, pid, s)) {
+            rx.gate.Succeeded();
+            rx.last = s;
+            rx.haveLast = true;
+            ctx.Add(s, 0x1532, pid);
+        } else {
+            rx.gate.Failed(now);
+            reportLast(true);
         }
     }
+    for (auto it = receivers.begin(); it != receivers.end();)
+        it = std::find(paths.begin(), paths.end(), it->first) != paths.end() ? std::next(it) : receivers.erase(it);
 }
 
 // BlackShark V3 X (1532:057D HyperSpeed dongle, 057C cable): a different protocol on interface 0.
@@ -477,11 +585,18 @@ void PollBlackSharkV3X(PollContext& ctx) {
 
 void PollRazerHeadsets(PollContext& ctx) {
     PollBlackSharkV2HyperSpeed(ctx);
+    PollBarracudaXChroma(ctx);
     PollBarracudaX(ctx);
-    PollBlackSharkV2Pro2020(ctx);
+    PollRazerAvneraHeadset(ctx, 0x0528, L"Razer BlackShark V2 Pro (2020)", L"blackshark:0528");
+    PollRazerAvneraHeadset(ctx, 0x0536, L"Razer Barracuda X (2021)", L"barracuda:0536");
+    // Razer Nari (051C): the same status request on interface 5, from the Synapse capture in
+    // Modzeleczek/RazerNariBatteryLevel and BrimDeck (Apache-2.0, RazerHeadsets.cs);
+    // the level comes in coarse steps (100 / 80 / 50 / 30 / 10). Untested here.
+    PollRazerAvneraHeadset(ctx, 0x051C, L"Razer Nari", L"razer:nari:051c", 5);
     PollBlackSharkV2Pro2023(ctx);
     PollBlackSharkV3X(ctx);
-    for (USHORT pid : { (USHORT)0x0576, (USHORT)0x0577, (USHORT)0x0579, (USHORT)0x057A }) {
+    for (USHORT pid : { (USHORT)0x0576, (USHORT)0x0577, (USHORT)0x0579, (USHORT)0x057A, (USHORT)0x0A4E,
+                        (USHORT)0x0A55 }) {
         if (ctx.IsClaimed(0x1532, pid)) continue;
         auto colls = ctx.Find(0x1532, pid, [](const HidColl& c) { return c.iface == 5 && c.outLen() >= 64 && c.inLen() >= 15; });
         if (colls.empty()) continue;
@@ -499,7 +614,17 @@ void PollRazerHeadsets(PollContext& ctx) {
         Sleep(250);
         d.Flush();
         std::vector<BYTE> r;
-        if (!Get(d, 0x21, r) || r[13] > 100) continue;
+        // 0xFF means the dongle is present and the headset is off or the radio is not up yet.
+        if (!Get(d, 0x21, r) || r.size() < 15 || r[13] > 100) {
+            DeviceStatus off;
+            off.key = L"blackshark:" + Hex4(pid);
+            off.name = Name(pid);
+            off.kind = DeviceKind::Headset;
+            off.via = Cable(pid) ? L"USB cable" : L"2.4 GHz receiver";
+            off.connected = false;
+            ctx.Add(off, 0x1532, pid);
+            continue;
+        }
         std::vector<BYTE> cableState;
         const bool cableCharging = Get(d, 0x2A, cableState) && cableState[13] == 1;
         DeviceStatus s;

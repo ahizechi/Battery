@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Simulated RAWM receivers and mice exercising PollRawm end to end: the receiver-then-channel-0 query,
 // sleeping mice, cable + receiver deduplication, strict matching and the absolute deadline.
 // No hardware access; the fake device only answers while the host keeps writing, like the real one.

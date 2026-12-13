@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 #include "../src/drivers/drivers.h"
 #include <cassert>
 #include <cstdio>

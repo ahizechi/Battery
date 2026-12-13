@@ -101,8 +101,9 @@ bool NovaFamily(HidDev& d, USHORT pid, DeviceStatus& s) {
         s.connected = r[1] != 0x02;
         s.percent = Clamp100(r[3]);
         s.charging = r[4] == 0x01;
-    } else if (pid == 0x230A) {  // Arctis GameBuds: lowest of the buds that are out of the case
-        s = Headset(pid, L"SteelSeries Arctis GameBuds");
+    } else if (pid == 0x230A || pid == 0x2317) {  // Arctis GameBuds (X): lowest of the buds that are out of the case
+        // GameBuds X (2317): the same 00 B0 reply, recorded with both buds out of the case.
+        s = Headset(pid, pid == 0x2317 ? L"SteelSeries Arctis GameBuds X" : L"SteelSeries Arctis GameBuds");
         int lvl = -1;
         if (r[3] == 0x03) lvl = r[5];
         if (r[4] == 0x03) lvl = lvl < 0 ? r[6] : std::min<int>(lvl, r[6]);
@@ -167,24 +168,31 @@ bool QueryEcho(HidDev& d, BYTE cmd, std::vector<BYTE>& r, size_t minLen) {
 // the tray keeps its last level, dimmed, for graceSec, as with the other receivers.
 struct AeroxModel {
     USHORT pid;
+    USHORT receiverPid;  // stable identity on both the receiver and the cable
     const wchar_t* name;
     bool wired;
     bool percent;  // Gen 2 layout
 };
 
 const AeroxModel kAerox[] = {
-    { 0x1838, L"SteelSeries Aerox 3 Wireless", false, false },
-    { 0x183A, L"SteelSeries Aerox 3 Wireless", true, false },
-    { 0x1878, L"SteelSeries Aerox 3 Wireless CS2 Dragon Lore Edition", false, false },
-    { 0x187A, L"SteelSeries Aerox 3 Wireless CS2 Dragon Lore Edition", true, false },
-    { 0x1890, L"SteelSeries Aerox 3 Wireless Gen 2", false, true },
-    { 0x1892, L"SteelSeries Aerox 3 Wireless Gen 2", true, true },
-    { 0x1852, L"SteelSeries Aerox 5 Wireless", false, false },
-    { 0x1854, L"SteelSeries Aerox 5 Wireless", true, false },
-    { 0x1858, L"SteelSeries Aerox 9 Wireless", false, false },
-    { 0x185A, L"SteelSeries Aerox 9 Wireless", true, false },
-    { 0x1840, L"SteelSeries Prime Wireless", false, false },
-    { 0x1842, L"SteelSeries Prime Wireless", true, false },
+    { 0x1838, 0x1838, L"SteelSeries Aerox 3 Wireless", false, false },
+    { 0x183A, 0x1838, L"SteelSeries Aerox 3 Wireless", true, false },
+    { 0x1878, 0x1878, L"SteelSeries Aerox 3 Wireless CS2 Dragon Lore Edition", false, false },
+    { 0x187A, 0x1878, L"SteelSeries Aerox 3 Wireless CS2 Dragon Lore Edition", true, false },
+    { 0x1890, 0x1890, L"SteelSeries Aerox 3 Wireless Gen 2", false, true },
+    { 0x1892, 0x1890, L"SteelSeries Aerox 3 Wireless Gen 2", true, true },
+    { 0x1852, 0x1852, L"SteelSeries Aerox 5 Wireless", false, false },
+    { 0x1854, 0x1852, L"SteelSeries Aerox 5 Wireless", true, false },
+    // Destiny 2 Lightfall Edition: same Aerox 5 protocol, different USB IDs.
+    { 0x185C, 0x185C, L"SteelSeries Aerox 5 Wireless Destiny 2 Lightfall Edition", false, false },
+    { 0x185E, 0x185C, L"SteelSeries Aerox 5 Wireless Destiny 2 Lightfall Edition", true, false },
+    { 0x1858, 0x1858, L"SteelSeries Aerox 9 Wireless", false, false },
+    { 0x185A, 0x1858, L"SteelSeries Aerox 9 Wireless", true, false },
+    { 0x1840, 0x1840, L"SteelSeries Prime Wireless", false, false },
+    { 0x1842, 0x1840, L"SteelSeries Prime Wireless", true, false },
+    { 0x1848, 0x1848, L"SteelSeries Prime Mini Wireless", false, false },  // receiver tested in issue #4180
+    { 0x184A, 0x1848, L"SteelSeries Prime Mini Wireless", true, false },   // cable, untested
+    { 0x1860, 0x1860, L"SteelSeries Aerox 5 Wireless Diablo IV Edition", false, false },  // untested hardware
 };
 
 std::vector<USHORT> AeroxPids() {
@@ -203,6 +211,7 @@ bool Aerox(HidDev& d, USHORT pid, DeviceStatus& s) {
     bool off = m->percent ? (!m->wired && r[1] == 0x00 && r[2] == 0x00) : (r[1] & 0x7F) == 0;
     if (off) return false;  // left out: the tray keeps the last level for graceSec
     s = Mouse(pid, m->name, m->wired);
+    s.key = L"steelseries:" + Hex4(m->receiverPid);
     s.graceSec = 1800;
     if (m->percent) {
         s.charging = r[1] != 0x00;
@@ -264,8 +273,9 @@ const Model kModels[] = {
     { { 0x1260, 0x12AD, 0x1252 }, PageFF43, Arctis7 },
     { { 0x12C2 }, Iface0, Arctis9 },
     { { 0x1290 }, Iface0, ArctisProWireless },
-    { { 0x12E0, 0x225D }, Iface4, NovaProWireless },
-    { { 0x220E, 0x2212, 0x2216, 0x2236, 0x2269, 0x226D, 0x2232, 0x2253, 0x230A, 0x2202, 0x22A1, 0x227E, 0x2206, 0x2258, 0x229E,
+    // 12E5: another Nova Pro Wireless base station id (listed with 12E0); untested.
+    { { 0x12E0, 0x12E5, 0x225D }, Iface4, NovaProWireless },
+    { { 0x220E, 0x2212, 0x2216, 0x2236, 0x2269, 0x226D, 0x2232, 0x2253, 0x230A, 0x2317, 0x2202, 0x22A1, 0x227E, 0x2206, 0x2258, 0x229E,
         0x22AD, 0x223A, 0x22A9, 0x227A, 0x22A4, 0x22A5, 0x220A, 0x22A7 },
       PageFFC0, NovaFamily },
     { AeroxPids(), Iface3, Aerox },
@@ -284,11 +294,11 @@ void PollSteelSeries(PollContext& ctx) {
                 HidDev d;
                 DeviceStatus s;
                 if (!d.Open(*c) || !m.poll(d, pid, s)) continue;
-                // A Rival 650 charging on its cable can answer on both products; keep the cable's reading.
+                // Aerox/Prime and Rival 650 can answer on both products; keep one entry, preferring the cable.
                 auto dup = std::find_if(ctx.out.begin(), ctx.out.end(), [&](const DeviceStatus& o) { return o.key == s.key; });
                 if (dup == ctx.out.end()) ctx.Add(s, vid, pid);
                 else {
-                    if (s.via == L"USB cable") *dup = s;
+                    if (s.via == L"USB cable") { *dup = s; dup->vid = vid; }
                     ctx.Claim(vid, pid);
                 }
                 break;

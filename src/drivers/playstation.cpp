@@ -2,8 +2,11 @@
 // The battery is part of the regular input report:
 //   DualShock 4: USB report 01 byte 30, Bluetooth report 11 byte 32: bits 0-3 level, bit 4 cable
 //   DualSense:   USB report 01 byte 53, Bluetooth report 31 byte 54: bits 0-3 level (0-10), bits 4-7 state
-// Over Bluetooth both controllers send a reduced report until a feature report is read, so we read
-// the calibration report (05) once, which is what games do too.
+// Over Bluetooth both controllers send a reduced report (01, no battery) until a feature report such as
+// the calibration report (05) is read. That read switches the pad to full reports for every program, and
+// games, joy.cpl and browsers that expect the reduced report stop seeing input (only Steam copes), so it
+// is never sent here. If something else (Steam, a game) has switched the pad, the full report is read as
+// is; otherwise the Bluetooth pad is listed without a level. Nothing is ever written to the controller.
 // Layout reference: Linux drivers/hid/hid-playstation.c.
 #include "drivers.h"
 
@@ -19,12 +22,8 @@ void PollPlayStation(PollContext& ctx) {
         if (c.vid != 0x054C || !(IsDs4(c.pid) || IsDualSense(c.pid))) continue;
         if (c.page() != 0x01 || c.usage() != 0x05) continue;  // the gamepad collection
         HidDev d;
-        if (!d.Open(c)) continue;
+        if (!d.OpenReadOnly(c)) continue;
         bool bt = c.inLen() > 64;
-        if (bt) {
-            std::vector<BYTE> f;
-            d.GetFeature(0x05, f);  // switches the controller to full reports
-        }
         std::vector<BYTE> r;
         int pct = -1;
         bool charging = false, found = false;
@@ -39,6 +38,10 @@ void PollPlayStation(PollContext& ctx) {
                 if (c.pid == 0x0BA0 && r[at] == 0) break;  // wireless adapter without a controller
                 pct = cable ? (level >= 11 ? 100 : Clamp100(level * 10)) : Clamp100(level * 10 + 5);
                 charging = cable && level < 11;
+                // A real DS4 on USB is powered by that cable, so its cable bit is always set. Pads that only
+                // emulate a DS4 over their own 2.4 GHz dongle (GameSir Cyclone 2 in DS4 mode) leave the whole
+                // byte at 0, which read as a constant 5%: their level is unknown.
+                if (!bt && c.pid != 0x0BA0 && !cable) { pct = -1; charging = false; }
                 found = true;
             } else {
                 size_t at = r[0] == 0x01 ? 53 : r[0] == 0x31 ? 54 : 0;
@@ -50,7 +53,7 @@ void PollPlayStation(PollContext& ctx) {
                 found = true;
             }
         }
-        if (!found) continue;
+        if (!found && !bt) continue;
         DeviceStatus s;
         UINT h = 2166136261u;
         for (wchar_t ch : c.path) { h ^= ch; h *= 16777619u; }
@@ -62,6 +65,7 @@ void PollPlayStation(PollContext& ctx) {
         s.charging = charging;
         s.vid = c.vid;
         s.pid = c.pid;  // lets a hidden device be skipped (main.cpp)
+        if (!found) s.detail = L"Battery level appears while Steam or a game uses the controller";
         ctx.out.push_back(s);
         ctx.Claim(c.vid, c.pid);
     }

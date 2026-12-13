@@ -1,3 +1,4 @@
+// unit: the Linux HID descriptor parser, built without hidraw devices.
 // Includes the backend directly so the anonymous-namespace parser can be exercised without
 // real hardware. Run with: ./build-linux.sh test
 #include "../src/linux/hid_linux.cpp"

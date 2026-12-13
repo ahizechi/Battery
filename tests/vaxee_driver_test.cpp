@@ -1,3 +1,4 @@
+// unit: the devices are reached only through HID; a simulated transport replays their replies.
 // Simulated HID replies; checks read-only commands, validation and device filtering.
 #include "../src/drivers/drivers.h"
 #include <cassert>

@@ -1,8 +1,9 @@
 #pragma once
 #include <string>
 #include <vector>
+#include <utility>
 
-enum class DeviceKind { Other, Mouse, Headset, Keyboard, Gamepad, Phone, Microphone };
+enum class DeviceKind { Other, Mouse, Headset, Keyboard, Gamepad, Phone, Microphone, Speaker };
 
 // One battery-powered device, as seen during a single poll.
 struct DeviceStatus {
@@ -23,6 +24,20 @@ struct DeviceStatus {
     unsigned short pid = 0;    // HID product id of the collection the driver read (0 = not a HID device)
 };
 
+// Drops repeats of the same device. Two nodes can describe one physical device (a mouse behind its
+// receiver answers on the receiver's node and on its own), and every driver names a device by its
+// identity, so entries that share a key are one device and only the first is kept.
+inline std::vector<DeviceStatus> DedupeByKey(std::vector<DeviceStatus> list) {
+    std::vector<DeviceStatus> out;
+    out.reserve(list.size());
+    for (auto& s : list) {
+        bool seen = false;
+        for (const auto& k : out) seen = seen || k.key == s.key;
+        if (!seen) out.push_back(std::move(s));
+    }
+    return out;
+}
+
 // Queries every supported device (Linux build). Blocking (can take a second or two); call from a worker thread.
 std::vector<DeviceStatus> PollAllDevices();
 
@@ -31,9 +46,7 @@ std::vector<DeviceStatus> PollAllDevices();
 struct PollOptions {
     bool bluetooth = true;       // Bluetooth devices: Windows' levels, AirPods / Fast Pair broadcasts,
                                  // Galaxy Buds, Nothing Ear, GameSir over BLE, and every Bluetooth HID device
-    bool phoneLink = true;       // the phone's battery from Microsoft Phone Link
     bool xinput = true;          // Xbox / XInput controllers
-    bool headsetControl = false; // runs headsetcontrol.exe (when installed) for extra headsets
     std::vector<std::pair<unsigned short, unsigned short>> skip;  // VID:PID never opened (hidden devices)
 };
 std::vector<DeviceStatus> PollDevices(const PollOptions& options);

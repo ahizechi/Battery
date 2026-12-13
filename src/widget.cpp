@@ -1,9 +1,11 @@
 #include "widget.h"
 
 #include "i18n.h"
+#include "panel_icons.h"
 #include "widget_rules.h"
 
 #include <commctrl.h>
+#include <dwrite_3.h>
 #include <uiautomation.h>
 #include <algorithm>
 #include <climits>
@@ -14,6 +16,16 @@ namespace {
 HWND g_wnd, g_taskbar, g_tip, g_notify, g_rebar;
 UINT g_clickMsg;
 bool g_light, g_hover;
+// The strip can be dragged along the taskbar, like Aux's player (Zek, 13 Dec 2026). A press becomes a drag once the
+// pointer travels kDragSlop; the drop is saved as TaskbarOffset, in DIPs from its usual place beside the tray, and it
+// then keeps to the free gaps between the taskbar's buttons and other programs' widgets.
+bool g_pressed, g_dragging;
+POINT g_pressAt;            // screen point of the press
+int g_pressPos;             // the strip's client x (y on a vertical taskbar) when pressed
+int g_home;                 // client x (y) of its usual place beside the tray, from the last Reposition
+constexpr int kDragSlop = 4;     // pixels at 100% before a press becomes a drag
+constexpr int kSnapHome = 12;    // dropped this close to its usual place, it goes back there
+constexpr int kClearance = 6;    // kept free on each side of a button or another program's widget
 bool g_background;  // opaque rounded plate behind the text, for transparent / restyled taskbars
 bool g_stacked;     // icon above the percentage (menu option, PR #525)
 bool g_showCharging = true;  // green level bar while charging / full on power (menu option, Zek's fork)
@@ -100,6 +112,42 @@ struct Span {
 };
 std::vector<Span> g_spans;   // guarded by g_wbLock
 bool g_wbMirrors;            // guarded by g_wbLock: measure secondary taskbars too
+// The primary taskbar's buttons (Start, search, task view, apps, Widgets): every UI Automation button left of the
+// notification area. Read only while the strip has been dragged away from the tray, so it keeps clear of them.
+bool g_wbButtons;            // guarded by g_wbLock: measure them
+std::vector<RECT> g_buttons; // guarded by g_wbLock: screen rectangles
+HWND g_buttonsBar;           // guarded by g_wbLock: the taskbar g_buttons was read on, null until read
+
+// Every button on `bar` left of its notification area.
+std::vector<RECT> MeasureButtons(IUIAutomation* uia, HWND bar) {
+    std::vector<RECT> out;
+    RECT br{}, tr{};
+    HWND tray = FindWindowExW(bar, nullptr, L"TrayNotifyWnd", nullptr);
+    IUIAutomationElement* root = nullptr;
+    if (!tray || !GetWindowRect(bar, &br) || !GetWindowRect(tray, &tr) || FAILED(uia->ElementFromHandle(bar, &root)) || !root)
+        return out;
+    VARIANT v;
+    VariantInit(&v);
+    v.vt = VT_I4;
+    v.lVal = UIA_ButtonControlTypeId;
+    IUIAutomationCondition* cond = nullptr;
+    IUIAutomationElementArray* all = nullptr;
+    int n = 0;
+    if (SUCCEEDED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, v, &cond)) && cond &&
+        SUCCEEDED(root->FindAll(TreeScope_Descendants, cond, &all)) && all && SUCCEEDED(all->get_Length(&n)))
+        for (int i = 0; i < n; i++) {
+            IUIAutomationElement* el = nullptr;
+            RECT r{};
+            if (SUCCEEDED(all->GetElement(i, &el)) && el && SUCCEEDED(el->get_CurrentBoundingRectangle(&r)) &&
+                r.right > r.left && r.left >= br.left && r.right <= tr.left && r.top < br.bottom && r.bottom > br.top)
+                out.push_back(r);
+            if (el) el->Release();
+        }
+    if (all) all->Release();
+    if (cond) cond->Release();
+    root->Release();
+    return out;
+}
 
 IUIAutomationCondition* StringCondition(IUIAutomation* uia, PROPERTYID prop, const wchar_t* value) {
     VARIANT v;
@@ -210,6 +258,7 @@ DWORD WINAPI WidgetsButtonThread(LPVOID) {
         AcquireSRWLockShared(&g_wbLock);
         HWND bar = g_wbTaskbar;
         bool mirrors = g_wbMirrors;
+        const bool buttons = g_wbButtons;
         ReleaseSRWLockShared(&g_wbLock);
         if (bar != btnBar) {  // another taskbar (Explorer restarted, monitor change): look again straight away
             if (btn) { btn->Release(); btn = nullptr; }
@@ -224,7 +273,7 @@ DWORD WINAPI WidgetsButtonThread(LPVOID) {
         if (!nearTray && btn) { btn->Release(); btn = nullptr; }
         RECT r{};
         const ULONGLONG now = GetTickCount64();
-        if (bar && IsWindow(bar) && (nearTray || mirrors) && !uia)
+        if (bar && IsWindow(bar) && (nearTray || mirrors || buttons) && !uia)
             CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER, __uuidof(IUIAutomation), (void**)&uia);
         if (bar && IsWindow(bar) && nearTray && uia) {
             if (!btn && now >= nextSearch) {
@@ -250,17 +299,25 @@ DWORD WINAPI WidgetsButtonThread(LPVOID) {
             for (HWND t = FindWindowExW(nullptr, nullptr, L"Shell_SecondaryTrayWnd", nullptr); t;
                  t = FindWindowExW(nullptr, t, L"Shell_SecondaryTrayWnd", nullptr))
                 if (IsXamlTaskbar(t)) spans.push_back(MeasureSpan(uia, t, nearTray));  // Windows 10 bars have real child windows
+        std::vector<RECT> taken;
+        const bool readButtons = bar && buttons && uia && IsWindow(bar) && IsXamlTaskbar(bar);  // Windows 10: see g_rebar
+        if (readButtons) taken = MeasureButtons(uia, bar);
         AcquireSRWLockExclusive(&g_wbLock);
         if (bar && g_wbTaskbar == bar) {  // drop a result for a taskbar we no longer sit on
             g_wbRect = r;
             g_wbRectBar = bar;
         }
         g_spans = std::move(spans);
+        g_buttons = std::move(taken);
+        g_buttonsBar = readButtons && g_wbTaskbar == bar ? bar : nullptr;
         ReleaseSRWLockExclusive(&g_wbLock);
+        // Apps open and close under a dragged strip, so its buttons are read again every 2 s.
+        const bool again = bar && buttons;
         // Next wake: re-read a found button's rectangle (the weather text changes its width) and the secondary
         // taskbars every 5 s; with no button found, at the next search (5 s, 10 s ... 10 min after a miss).
         wait = INFINITE;
         if (bar && (btn || mirrors)) wait = 5000;
+        if (again) wait = 2000;
         if (bar && nearTray && !btn) {
             const ULONGLONG t = GetTickCount64();
             wait = std::min<DWORD>(wait, nextSearch > t ? (DWORD)(nextSearch - t) : 0);
@@ -310,46 +367,93 @@ wchar_t Glyph(DeviceKind k, bool bluetooth) {
         case DeviceKind::Gamepad:  return 0xE7FC;  // Game
         case DeviceKind::Phone:    return 0xE8EA;  // CellPhone
         case DeviceKind::Microphone: return 0xE720;  // Microphone
+        case DeviceKind::Speaker:  return 0xE7F5;  // Speakers
         default:                   return bluetooth ? 0xE702 : 0xE772;  // Bluetooth / Devices
     }
 }
 constexpr wchar_t kBatteryUnknown = 0xE996;  // shown when there is nothing to display
 
-// Creates a font, falling back when the preferred face is not installed (GDI would silently substitute).
-HFONT MakeFont(int px, int weight, const wchar_t* face, const wchar_t* fallback, int fallbackPx = 0);
+// The strip's text is drawn with DirectWrite, as Glide draws its tray reading: grayscale smoothing, glyphs at
+// sub-pixel positions, and Windows' own text gamma and contrast. GDI drew it before, and Geist has none of the
+// hinting GDI needs at taskbar sizes, so its strokes fell between pixels and looked blotchy (Zek, 12 Dec 2026).
+// dwrite.dll is part of Windows; the factory, Geist and the rendering settings are made the first time the
+// strip is drawn and kept for the life of the process.
+IDWriteFactory* g_dw;
+IDWriteRenderingParams* g_textParams;
+IDWriteFontCollection* g_geist;  // Geist from the exe's resources, or null when it could not be loaded
+bool g_dwTried = false;
 
-HFONT MakeFont(int px, int weight, const wchar_t* face, const wchar_t* fallback, int fallbackPx) {
-    for (const wchar_t* f : { face, fallback }) {
-        int h_px = (f == fallback && fallbackPx > 0) ? fallbackPx : px;
-        HFONT h = CreateFontW(-h_px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                              ANTIALIASED_QUALITY, DEFAULT_PITCH, f);
-        HDC dc = CreateCompatibleDC(nullptr);
-        HGDIOBJ o = SelectObject(dc, h);
-        wchar_t got[LF_FACESIZE] = {};
-        GetTextFaceW(dc, LF_FACESIZE, got);
-        SelectObject(dc, o);
-        DeleteDC(dc);
-        if (!_wcsicmp(got, f) || f == fallback) return h;
-        DeleteObject(h);
-    }
-    return nullptr;
+template <class T> void SafeRelease(T*& p) {
+    if (p) p->Release();
+    p = nullptr;
+}
+
+bool EnsureDWrite() {
+    if (g_dwTried) return g_dw && g_textParams;
+    g_dwTried = true;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&g_dw))))
+        return false;
+    // Windows' text gamma and contrast, with grayscale smoothing: the strip is alpha-blended, so no ClearType.
+    IDWriteRenderingParams* def = nullptr;
+    if (FAILED(g_dw->CreateRenderingParams(&def))) return false;
+    const float gamma = def->GetGamma(), contrast = def->GetEnhancedContrast();
+    float grayContrast = contrast;
+    IDWriteRenderingParams1* def1 = nullptr;
+    if (SUCCEEDED(def->QueryInterface(__uuidof(IDWriteRenderingParams1), reinterpret_cast<void**>(&def1))))
+        grayContrast = def1->GetGrayscaleEnhancedContrast();
+    IDWriteFactory1* f1 = nullptr;
+    IDWriteRenderingParams1* custom = nullptr;
+    if (SUCCEEDED(g_dw->QueryInterface(__uuidof(IDWriteFactory1), reinterpret_cast<void**>(&f1))) &&
+        SUCCEEDED(f1->CreateCustomRenderingParams(gamma, contrast, grayContrast, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
+                                                  DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, &custom)))
+        g_textParams = custom;
+    else
+        g_dw->CreateCustomRenderingParams(gamma, contrast, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT,
+                                          DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, &g_textParams);
+    SafeRelease(f1);
+    SafeRelease(def1);
+    SafeRelease(def);
+    return g_textParams != nullptr;
 }
 
 // Geist (Vercel, SIL Open Font License; installer\THIRD_PARTY_NOTICES.txt), the typeface of Zek's Glide: the strip's
 // numbers and tags use its SemiBold. res\Geist-Variable.ttf is unpacked from Glide's Geist-Variable.woff2 and built
-// into the exe; it is loaded, privately to this process, the first time the strip is drawn. GDI lists each named
-// instance of the variable font as a face of its own, so SemiBold is asked for by name at normal weight (asking for
-// "Geist" at semibold weight would embolden the regular instance instead).
-constexpr wchar_t kGeist[] = L"Geist SemiBold";
+// into the exe; DirectWrite reads it in place, privately to this process, the first time the strip is drawn. The
+// variable font's named instances become one family, "Geist", so SemiBold is asked for by weight.
 bool g_geistTried = false;
-bool g_geistLoaded = false;
+
+// The font data is the exe's own resource (or, in the layout test, a buffer that outlives the test), so DirectWrite
+// reads it in place and this owner keeps nothing alive.
+struct StaticOwner : IUnknown {
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** p) override {
+        *p = id == __uuidof(IUnknown) ? this : nullptr;
+        return *p ? S_OK : E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+} g_staticOwner;
 
 bool LoadGeist(const void* data, DWORD size) {
     g_geistTried = true;
-    DWORD faces = 0;
-    // GDI keeps its own copy; the font stays registered for the life of the process.
-    g_geistLoaded = AddFontMemResourceEx(const_cast<void*>(data), size, nullptr, &faces) != nullptr && faces > 0;
-    return g_geistLoaded;
+    if (!EnsureDWrite()) return false;
+    IDWriteFactory5* f5 = nullptr;  // Windows 10 1703 and later; earlier, Segoe UI is used
+    IDWriteInMemoryFontFileLoader* loader = nullptr;
+    IDWriteFontFile* file = nullptr;
+    IDWriteFontSetBuilder1* builder = nullptr;
+    IDWriteFontSet* set = nullptr;
+    IDWriteFontCollection1* coll = nullptr;
+    if (SUCCEEDED(g_dw->QueryInterface(__uuidof(IDWriteFactory5), reinterpret_cast<void**>(&f5))) &&
+        SUCCEEDED(f5->CreateInMemoryFontFileLoader(&loader)) && SUCCEEDED(f5->RegisterFontFileLoader(loader)) &&
+        SUCCEEDED(loader->CreateInMemoryFontFileReference(f5, data, size, &g_staticOwner, &file)) &&
+        SUCCEEDED(f5->CreateFontSetBuilder(&builder)) && SUCCEEDED(builder->AddFontFile(file)) &&
+        SUCCEEDED(builder->CreateFontSet(&set)) && SUCCEEDED(f5->CreateFontCollectionFromFontSet(set, &coll)))
+        g_geist = coll;
+    SafeRelease(set);
+    SafeRelease(builder);
+    SafeRelease(file);
+    SafeRelease(loader);  // the factory keeps the registered loader
+    SafeRelease(f5);
+    return g_geist != nullptr;
 }
 
 void EnsureGeist() {
@@ -361,39 +465,37 @@ void EnsureGeist() {
     if (p) LoadGeist(p, SizeofResource(nullptr, r));
 }
 
-// Geist SemiBold at px pixels, or null when it is not loaded.
-HFONT GeistFont(int px) {
-    if (!g_geistLoaded) return nullptr;
-    HFONT h = CreateFontW(-px, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-                          ANTIALIASED_QUALITY, DEFAULT_PITCH, kGeist);
-    HDC dc = CreateCompatibleDC(nullptr);
-    HGDIOBJ o = SelectObject(dc, h);
-    wchar_t got[LF_FACESIZE] = {};
-    GetTextFaceW(dc, LF_FACESIZE, got);
-    SelectObject(dc, o);
-    DeleteDC(dc);
-    if (_wcsicmp(got, kGeist)) {
-        DeleteObject(h);
-        return nullptr;
-    }
-    return h;
+bool HasFamily(const wchar_t* name) {
+    IDWriteFontCollection* sys = nullptr;
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    if (SUCCEEDED(g_dw->GetSystemFontCollection(&sys, FALSE))) sys->FindFamilyName(name, &index, &exists);
+    SafeRelease(sys);
+    return exists;
 }
 
-// Whether the font has a glyph for every character of s (GDI does not fall back from a private font).
-bool Covers(HFONT font, const std::wstring& s) {
-    if (!font || s.empty()) return false;
-    HDC dc = CreateCompatibleDC(nullptr);
-    HGDIOBJ o = SelectObject(dc, font);
-    std::vector<WORD> glyphs(s.size());
-    bool all = GetGlyphIndicesW(dc, s.c_str(), (int)s.size(), glyphs.data(), GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR;
-    for (WORD g : glyphs) all = all && g != 0xFFFF;
-    SelectObject(dc, o);
-    DeleteDC(dc);
-    return all;
-}
+// One text style of the strip: a DirectWrite text format, empty when DirectWrite is unavailable.
+struct Font {
+    IDWriteTextFormat* tf = nullptr;
+    Font() = default;
+    Font(const Font&) = delete;
+    Font& operator=(const Font&) = delete;
+    Font(Font&& o) noexcept : tf(o.tf) { o.tf = nullptr; }
+    ~Font() { SafeRelease(tf); }
+};
 
-// Geist when it can show s, otherwise the Segoe fallback (translated level words in other scripts).
-HFONT Pick(HFONT geist, HFONT segoe, const std::wstring& s) { return Covers(geist, s) ? geist : segoe; }
+// Geist when `geist` is asked for and loaded, otherwise the first installed of face and fallback. Characters the
+// family lacks (translated level words in other scripts) come from Windows' font fallback.
+Font MakeFont(float px, DWRITE_FONT_WEIGHT weight, const wchar_t* face, const wchar_t* fallback, bool geist) {
+    Font f;
+    if (!EnsureDWrite()) return f;
+    IDWriteFontCollection* coll = geist && g_geist ? g_geist : nullptr;
+    const wchar_t* family = coll ? L"Geist" : HasFamily(face) ? face : fallback;
+    if (SUCCEEDED(g_dw->CreateTextFormat(family, coll, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                         px, L"en-us", &f.tf)))
+        f.tf->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    return f;
+}
 
 // Grayscale coverage mask of a string, cropped to its ink bounds (the strip is alpha-blended, so no ClearType).
 struct Mask {
@@ -402,46 +504,102 @@ struct Mask {
     std::vector<BYTE> a;
 };
 
-Mask RenderMask(const std::wstring& s, HFONT font, bool darkOnLight) {
-    Mask m;
-    HDC dc = CreateCompatibleDC(nullptr);
-    HGDIOBJ of = SelectObject(dc, font);
-    SIZE sz;
-    GetTextExtentPoint32W(dc, s.c_str(), (int)s.size(), &sz);
-    TEXTMETRICW tm{};
-    GetTextMetricsW(dc, &tm);
-    int W = sz.cx + 8, H = sz.cy + 8;
-    BITMAPINFO bi{};
-    bi.bmiHeader = { sizeof(BITMAPINFOHEADER), W, -H, 1, 32, BI_RGB };
-    void* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    HGDIOBJ ob = SelectObject(dc, bmp);
-    memset(bits, darkOnLight ? 0xFF : 0x00, (size_t)W * H * 4);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, darkOnLight ? RGB(0, 0, 0) : RGB(255, 255, 255));
-    TextOutW(dc, 4, 4, s.c_str(), (int)s.size());
-    GdiFlush();
-    auto* p = static_cast<DWORD*>(bits);
-    auto cover = [&](DWORD v) -> BYTE {
-        int c = (int)((v & 0xFF) + ((v >> 8) & 0xFF) + ((v >> 16) & 0xFF)) / 3;
-        return (BYTE)(darkOnLight ? 255 - c : c);
-    };
-    int x0 = W, y0 = H, x1 = -1, y1 = -1;
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++)
-            if (cover(p[y * W + x])) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
-    if (x1 >= 0) {
-        m.w = x1 - x0 + 1;
-        m.h = y1 - y0 + 1;
-        m.base = 4 + tm.tmAscent - y0;
-        m.a.resize((size_t)m.w * m.h);
-        for (int y = 0; y < m.h; y++)
-            for (int x = 0; x < m.w; x++) m.a[y * m.w + x] = cover(p[(y0 + y) * W + x0 + x]);
+// Hands the glyph runs of a text layout to a DirectWrite bitmap target, in one colour.
+class MaskRenderer : public IDWriteTextRenderer {
+public:
+    MaskRenderer(IDWriteBitmapRenderTarget* target, COLORREF color) : target_(target), color_(color) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** p) override {
+        *p = id == __uuidof(IUnknown) || id == __uuidof(IDWritePixelSnapping) || id == __uuidof(IDWriteTextRenderer)
+                 ? this : nullptr;
+        return *p ? S_OK : E_NOINTERFACE;
     }
-    SelectObject(dc, ob);
-    SelectObject(dc, of);
-    DeleteObject(bmp);
-    DeleteDC(dc);
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE IsPixelSnappingDisabled(void*, BOOL* disabled) override {
+        *disabled = FALSE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetCurrentTransform(void*, DWRITE_MATRIX* m) override { return target_->GetCurrentTransform(m); }
+    HRESULT STDMETHODCALLTYPE GetPixelsPerDip(void*, FLOAT* ppd) override {
+        *ppd = target_->GetPixelsPerDip();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DrawGlyphRun(void*, FLOAT x, FLOAT y, DWRITE_MEASURING_MODE mode, const DWRITE_GLYPH_RUN* run,
+                                           const DWRITE_GLYPH_RUN_DESCRIPTION*, IUnknown*) override {
+        return target_->DrawGlyphRun(x, y, mode, run, g_textParams, color_, nullptr);
+    }
+    HRESULT STDMETHODCALLTYPE DrawUnderline(void*, FLOAT, FLOAT, const DWRITE_UNDERLINE*, IUnknown*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawStrikethrough(void*, FLOAT, FLOAT, const DWRITE_STRIKETHROUGH*, IUnknown*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawInlineObject(void*, FLOAT, FLOAT, IDWriteInlineObject*, BOOL, BOOL, IUnknown*) override {
+        return S_OK;
+    }
+
+private:
+    IDWriteBitmapRenderTarget* target_;
+    COLORREF color_;
+};
+
+Mask RenderMask(const std::wstring& s, const Font& font, bool darkOnLight) {
+    Mask m;
+    if (!font.tf || s.empty()) return m;
+    IDWriteTextLayout* layout = nullptr;
+    IDWriteGdiInterop* interop = nullptr;
+    IDWriteBitmapRenderTarget* target = nullptr;
+    DWRITE_TEXT_METRICS tm{};
+    DWRITE_LINE_METRICS lm{};
+    UINT32 lines = 0;
+    if (FAILED(g_dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), font.tf, 100000.0f, 100000.0f, &layout)) ||
+        FAILED(layout->GetMetrics(&tm)) || FAILED(layout->GetLineMetrics(&lm, 1, &lines)) || lines < 1) {
+        SafeRelease(layout);
+        return m;
+    }
+    // Room for ink outside the layout box (overhangs, accents), then the baseline on a whole pixel row.
+    const int pad = (int)std::ceil(font.tf->GetFontSize() / 2) + 2;
+    const int base = (int)std::ceil(lm.baseline);
+    const int W = (int)std::ceil(tm.widthIncludingTrailingWhitespace) + 2 * pad;
+    const int H = (int)std::ceil(tm.height) + 2 * pad;
+    DIBSECTION ds{};
+    if (SUCCEEDED(g_dw->GetGdiInterop(&interop)) && SUCCEEDED(interop->CreateBitmapRenderTarget(nullptr, W, H, &target)) &&
+        GetObjectW(GetCurrentObject(target->GetMemoryDC(), OBJ_BITMAP), sizeof(ds), &ds) == sizeof(ds) &&
+        ds.dsBm.bmBits && ds.dsBm.bmBitsPixel == 32) {
+        IDWriteBitmapRenderTarget1* t1 = nullptr;
+        if (SUCCEEDED(target->QueryInterface(__uuidof(IDWriteBitmapRenderTarget1), reinterpret_cast<void**>(&t1))))
+            t1->SetTextAntialiasMode(DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        SafeRelease(t1);
+        target->SetPixelsPerDip(1.0f);  // sizes are already in pixels (Px)
+        auto* bits = static_cast<BYTE*>(ds.dsBm.bmBits);
+        const int stride = ds.dsBm.bmWidthBytes;
+        // DirectWrite's bitmap is a top-down DIB. (GetObject reports a positive biHeight even for one, so the sign
+        // cannot be read from it: trusting it drew the strip upside down.)
+        auto row = [&](int y) { return reinterpret_cast<DWORD*>(bits + (size_t)y * stride); };
+        for (int y = 0; y < H; y++) memset(row(y), darkOnLight ? 0xFF : 0x00, (size_t)W * 4);
+        MaskRenderer renderer(target, darkOnLight ? RGB(0, 0, 0) : RGB(255, 255, 255));
+        layout->Draw(nullptr, &renderer, (float)pad, pad + (base - lm.baseline));
+        GdiFlush();
+        auto cover = [&](DWORD v) -> BYTE {
+            int c = (int)((v & 0xFF) + ((v >> 8) & 0xFF) + ((v >> 16) & 0xFF)) / 3;
+            return (BYTE)(darkOnLight ? 255 - c : c);
+        };
+        int x0 = W, y0 = H, x1 = -1, y1 = -1;
+        for (int y = 0; y < H; y++) {
+            const DWORD* r = row(y);
+            for (int x = 0; x < W; x++)
+                if (cover(r[x])) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+        }
+        if (x1 >= 0) {
+            m.w = x1 - x0 + 1;
+            m.h = y1 - y0 + 1;
+            m.base = pad + base - y0;
+            m.a.resize((size_t)m.w * m.h);
+            for (int y = 0; y < m.h; y++) {
+                const DWORD* r = row(y0 + y);
+                for (int x = 0; x < m.w; x++) m.a[y * m.w + x] = cover(r[x0 + x]);
+            }
+        }
+    }
+    SafeRelease(target);
+    SafeRelease(interop);
+    SafeRelease(layout);
     return m;
 }
 
@@ -467,6 +625,54 @@ struct Canvas {
             for (int i = 0; i < m.w; i++) Blend(x + i, y + j, c, m.a[j * m.w + i] * alpha / 255);
     }
 };
+
+// On a dark taskbar the text's edge coverage is squared: that is how Glide's tray reading reaches the screen
+// (Windows reads its icon's premultiplied pixels as straight alpha, so each edge pixel's opacity is multiplied
+// twice). Edges come out fainter and strokes thinner than with plain coverage, which looked bolder beside Glide
+// (Zek, 12 Dec 2026). Dark text on a light taskbar keeps plain coverage, as Glide's does there.
+Mask GlideEdges(Mask m) {
+    if (!g_light)
+        for (BYTE& a : m.a) a = (BYTE)(a * a / 255);
+    return m;
+}
+
+// One of the strip's own icons (panel_icons::Path16) as a coverage mask cropped to its ink: the 16-unit canvas
+// fills a `box`-pixel square and each pixel is covered by its distance to the nearest stroke segment, which gives
+// round caps and joins; at 16 px a stroke on a half-pixel line covers exactly one pixel column. Empty when the
+// icon has no drawing.
+Mask IconMask(panel_icons::Icon icon, int box) {
+    Mask m;
+    const auto lines = panel_icons::Flatten(panel_icons::Path16(icon));
+    if (lines.empty() || box <= 0) return m;
+    const float k = box / panel_icons::kCanvas16, hw = 0.5f * k;
+    std::vector<BYTE> a((size_t)box * box, 0);
+    int x0 = box, y0 = box, x1 = -1, y1 = -1;
+    for (int y = 0; y < box; y++)
+        for (int x = 0; x < box; x++) {
+            const float px = x + 0.5f, py = y + 0.5f;
+            float best = 1e9f;
+            for (const auto& line : lines)
+                for (size_t i = 0; i + 1 < line.size(); i++) {
+                    const float ax = line[i].x * k, ay = line[i].y * k, bx = line[i + 1].x * k, by = line[i + 1].y * k;
+                    const float vx = bx - ax, vy = by - ay, len = vx * vx + vy * vy;
+                    float t = len > 0 ? ((px - ax) * vx + (py - ay) * vy) / len : 0;
+                    t = std::min(1.0f, std::max(0.0f, t));
+                    const float ex = ax + t * vx - px, ey = ay + t * vy - py;
+                    best = std::min(best, ex * ex + ey * ey);
+                }
+            const float cover = std::min(1.0f, std::max(0.0f, hw + 0.5f - std::sqrt(best)));
+            const BYTE v = (BYTE)std::lround(cover * 255);
+            a[(size_t)y * box + x] = v;
+            if (v) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+        }
+    if (x1 < 0) return m;
+    m.w = x1 - x0 + 1;
+    m.h = y1 - y0 + 1;
+    m.a.resize((size_t)m.w * m.h);
+    for (int y = 0; y < m.h; y++)
+        for (int x = 0; x < m.w; x++) m.a[(size_t)y * m.w + x] = a[(size_t)(y0 + y) * box + x0 + x];
+    return m;
+}
 
 // Soft glow around a glyph, like a lit RGB device: the coverage mask padded by r pixels, box-blurred
 // twice and brightened so a thin icon outline still gives a visible glow.
@@ -530,12 +736,15 @@ struct Piece {
     int anchor = -1;  // a caption's icon (index into the pieces)
 };
 
-// The strip's measurements at 100% scaling, scaled with Px().
+// The strip's measurements at 100% scaling, scaled with Px(): option B of the strip mockup ("Tray size", Zek
+// 13 Dec 2026), set on the notification area's line: icons and numbers centred on the taskbar's midline like
+// the tray's icons and text, the level bar hanging below as an accent.
 constexpr int kPad = 8;          // left and right of the strip (the hover highlight's edge)
+constexpr int kIconBox = 16;     // an icon's square, the tray's icon size (panel_icons::Path16)
 constexpr int kIconGap = 6;      // icon or tag to its number
 constexpr int kDeviceGap = 16;   // one device to the next
-constexpr int kBarGap = 5;       // number to its level bar (3 looked cramped; Zek, 26 Nov 2026)
-constexpr int kBarHeight = 3;
+constexpr int kBarGap = 6;       // the numbers' baseline to the level bar (4 sat too close; Zek, 13 Dec 2026)
+constexpr int kBarHeight = 3;    // (2 was "a tad bit too thin")
 
 // Three arrangements of the same pieces:
 //  * row (default): "[icon] 84%  [icon] 39%", every level bar under its number
@@ -550,12 +759,20 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
     const Rgb green = g_light ? Rgb{ 16, 124, 16 } : Rgb{ 108, 203, 95 };  // Windows "success" green: charging / full
     const Rgb orange = g_light ? Rgb{ 188, 75, 0 } : Rgb{ 255, 160, 70 };  // hardware temperature warning
     EnsureGeist();
-    HFONT tagFont = MakeFont(Px(10), FW_SEMIBOLD, L"Segoe UI Variable Text", L"Segoe UI");  // "CPU", "GPU", ...
-    HFONT icons = MakeFont(Px(16), FW_NORMAL, L"Segoe Fluent Icons", L"Segoe MDL2 Assets");
-    HFONT text = MakeFont(Px(12), FW_SEMIBOLD, L"Segoe UI Variable Text", L"Segoe UI");
-    HFONT geistTag = GeistFont(Px(10)), geistText = GeistFont(Px(12));  // null when Geist is not loaded
-    HFONT caption = MakeFont(std::max(8, Px(7)), FW_SEMIBOLD, L"Segoe UI Variable Text", L"Segoe UI");  // never under 8 px
+    const Font tagFont = MakeFont((float)Px(11), DWRITE_FONT_WEIGHT_SEMI_BOLD, L"Segoe UI Variable Text", L"Segoe UI", true);  // "CPU", "GPU", ...
+    // Proportions (Zek 13 Dec 2026): 13 px numbers beside 12 px glyphs looked "weird and too small", 15 px numbers
+    // "maybe a bit too big". 14 px digits stand as tall as the tray's own text ("2K", the clock) beside 16 px icons,
+    // the size of the tray's icons.
+    // Devices draw the strip's own icons (IconMask); Fluent glyphs remain for "no devices" and any icon not drawn.
+    const Font icons = MakeFont((float)Px(16), DWRITE_FONT_WEIGHT_NORMAL, L"Segoe Fluent Icons", L"Segoe MDL2 Assets", false);
+    const Font text = MakeFont((float)Px(14), DWRITE_FONT_WEIGHT_SEMI_BOLD, L"Segoe UI Variable Text", L"Segoe UI", true);
+    // never under 8 px
+    const Font caption = MakeFont((float)std::max(8, Px(8)), DWRITE_FONT_WEIGHT_SEMI_BOLD, L"Segoe UI Variable Text", L"Segoe UI", false);
     const int bh = std::max(2, Px(kBarHeight)), barGap = Px(kBarGap);
+    auto DeviceIcon = [&](wchar_t glyph, const Font& fallback) {  // the strip's own drawing, else the Fluent glyph
+        Mask m = IconMask(panel_icons::FromGlyph(glyph), Px(kIconBox));
+        return m.w ? m : RenderMask(std::wstring(1, glyph), fallback, g_light);
+    };
 
     std::vector<Piece> out;
     struct Slot { int icon, number; };  // indices of one device's pieces
@@ -569,9 +786,8 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
         const Rgb accent{ bc.r, bc.g, bc.b };
         slots.push_back({ (int)out.size(), (int)out.size() + 1 });
         // Hardware readings show a short tag ("CPU") instead of a glyph, a little fainter than the number.
-        Piece icon = battery ? Piece{ RenderMask(std::wstring(1, Glyph(it.kind, it.bluetooth)), icons, g_light),
-                                      branded ? accent : fg, a, Role::Icon }
-                             : Piece{ RenderMask(it.tag, Pick(geistTag, tagFont, it.tag), g_light), fg, a * 170 / 255,
+        Piece icon = battery ? Piece{ DeviceIcon(Glyph(it.kind, it.bluetooth), icons), branded ? accent : fg, a, Role::Icon }
+                             : Piece{ GlideEdges(RenderMask(it.tag, tagFont, g_light)), fg, a * 170 / 255,
                                       Role::Tag };
         if (branded && !it.dim) {
             icon.haloR = Px(3);
@@ -583,7 +799,7 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
         // Zek's fork: a battery's number stays in the text colour and an Apple-style level bar under it carries
         // the state: green while charging or full on power ("Show charging"), red when low, otherwise the text
         // colour (or the brand colour with Brand colors on). Hardware readings keep orange / red warning text.
-        Piece number{ RenderMask(t, Pick(geistText, text, t), g_light), battery ? fg : it.low ? red : it.warm ? orange : fg,
+        Piece number{ GlideEdges(RenderMask(t, text, g_light)), battery ? fg : it.low ? red : it.warm ? orange : fg,
                       a, Role::Number };
         if (battery && it.percent >= 0) {
             number.fill = it.full ? 100 : it.percent;  // the level for now; pixels once the bar's width is known
@@ -597,15 +813,10 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
             out.back().anchor = (int)glyph;
         }
     }
-    // Every level bar is as wide as "100%", whatever the levels, so bars compare at a glance and the strip keeps
-    // its width when a device reaches 100% (a coarse level like "Medium" may widen it).
-    int barWidth = RenderMask(L"100%", geistText ? geistText : text, g_light).w;
-    DeleteObject(icons);
-    DeleteObject(tagFont);
-    DeleteObject(text);
-    DeleteObject(caption);
-    if (geistTag) DeleteObject(geistTag);
-    if (geistText) DeleteObject(geistText);
+    // Every level bar is as wide as a two-digit reading, whatever the levels, so bars compare at a glance and sit
+    // flush under their numbers (as wide as "100%" they ran past them on both sides; Zek, 12 Dec 2026). "100%"
+    // overhangs its bar by half a digit each side.
+    int barWidth = RenderMask(L"88%", text, g_light).w;
 
     // Shared measures: the tallest icon, the deepest ascent and descent of the numbers.
     int iconH = 0, ascent = 0, descent = 0;
@@ -615,20 +826,23 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
         if (out[s.icon].role == Role::Icon) iconH = std::max(iconH, out[s.icon].m.h);
         ascent = std::max(ascent, n.m.base);
         descent = std::max(descent, n.m.h - n.m.base);
-        if (n.barH) { bars = true; barWidth = std::max(barWidth, n.m.w); }
+        if (n.barH) bars = true;
     }
+    std::vector<int> level(out.size(), 0);  // each number's battery level, before it becomes pixels of bar
     for (const Slot& s : slots) {
         Piece& n = out[s.number];
         if (!n.barH) continue;
+        level[s.number] = n.fill;
         n.barW = barWidth;
         n.fill = n.fill <= 0 ? 0 : std::min(barWidth, std::max(bh, (n.fill * barWidth + 50) / 100));  // never thinner than round
     }
     // The number block: ascent, then (when any battery shows a bar) the gap and the bar; descenders hang into the gap.
     const int blockH = ascent + (bars ? barGap + bh : descent);
-    auto placeNumber = [&](Piece& n, int x, int top) {
-        n.x = x + std::max(0, n.barW - n.m.w) / 2;  // centred on its bar (Zek, 26 Nov 2026)
+    auto placeNumber = [&](Piece& n, int x, int top) {  // x: the left of the wider of the number and its bar
+        const int w = std::max(n.m.w, n.barW);
+        n.x = x + (w - n.m.w) / 2;  // number and bar share a centre (Zek, 26 Nov 2026)
         n.y = top + ascent - n.m.base;
-        n.barX = x;
+        n.barX = x + (w - n.barW) / 2;
         n.barY = top + ascent + barGap;
     };
     auto placeCaptions = [&]() {
@@ -679,18 +893,41 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
         placeCaptions();
         return out;
     }
-    // Row: every icon and every number centred on the bar's midline, the level bars hanging below the numbers.
+    // Row: the digits and icons centred on the taskbar's midline, the line the tray's icons and text sit on, and
+    // the level bar hanging below. (Centring number and bar together lifted the numbers about 4 px above the
+    // tray's line and left each icon low beside its number: "looks off", Zek 13 Dec 2026.)
+    // The bar runs under the icon and the number together, so each device reads as one unit sitting on its bar
+    // (a bar under the number alone left the icon hanging beside it; Zek, 13 Dec 2026). Every bar is the same width,
+    // so levels still compare at a glance: an icon column as wide as the widest icon (each icon centred in it), the
+    // gap, and "88%". The number starts after the gap; "100%" runs half a digit past its bar's end.
     const int top = (barH - ascent) / 2;
+    int iconCol = 0;
+    for (const Slot& s : slots)
+        if (out[s.icon].role == Role::Icon && out[s.number].barH) iconCol = std::max(iconCol, out[s.icon].m.w);
+    const int unitW = iconCol + Px(kIconGap) + barWidth;
     int x = Px(kPad);
     for (size_t i = 0; i < slots.size(); i++) {
         Piece& ic = out[slots[i].icon];
         Piece& n = out[slots[i].number];
-        ic.x = x;
-        // A tag is text: it sits on the numbers' baseline. A glyph is centred.
+        // A tag is text: it sits on the numbers' baseline. An icon is centred on the midline, as the digits are.
         ic.y = ic.role == Role::Tag ? top + ascent - ic.m.base : (barH - ic.m.h) / 2;
-        x += ic.m.w + Px(ic.role == Role::Tag ? 4 : kIconGap);
-        placeNumber(n, x, top);
-        x += std::max(n.m.w, n.barW) + (i + 1 < slots.size() ? Px(kDeviceGap) : 0);
+        if (ic.role == Role::Icon && n.barH) {
+            ic.x = x + (iconCol - ic.m.w) / 2;
+            n.x = x + iconCol + Px(kIconGap);
+            n.y = top + ascent - n.m.base;
+            n.barX = x;
+            n.barW = unitW;
+            n.barY = top + ascent + barGap;
+            const int pct = level[slots[i].number];
+            n.fill = pct <= 0 ? 0 : std::min(unitW, std::max(bh, (pct * unitW + 50) / 100));
+            x = std::max(x + unitW, n.x + n.m.w);
+        } else {
+            ic.x = x;
+            x += ic.m.w + Px(ic.role == Role::Tag ? 4 : kIconGap);
+            placeNumber(n, x, top);
+            x += std::max(n.m.w, n.barW);
+        }
+        if (i + 1 < slots.size()) x += Px(kDeviceGap);
     }
     if (slots.empty()) {  // the "no devices" battery glyph
         out[0].x = x;
@@ -703,7 +940,7 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
 }
 
 // Paints the pieces into a premultiplied BGRA canvas of the strip's size.
-Canvas Compose(const std::vector<Piece>& pieces, int W, int H, bool hover) {
+Canvas Compose(const std::vector<Piece>& pieces, int W, int H, bool hover, bool lifted = false) {
     Canvas cv(W, H);
     // Nearly transparent background so the whole strip receives mouse input.
     for (auto& p : cv.px) p = 0x01000000;
@@ -712,13 +949,21 @@ Canvas Compose(const std::vector<Piece>& pieces, int W, int H, bool hover) {
     const Rgb barColor = g_light ? Rgb{ 243, 243, 243 } : Rgb{ 32, 32, 32 };
     const Rgb fg = g_light ? Rgb{ 0, 0, 0 } : Rgb{ 255, 255, 255 };
     const int inset = std::min(Px(4), H / 4);
-    if (g_background) RoundRect(cv, 0, inset, W, H - 2 * inset, Px(6), barColor, 240);
-    // Hover highlight like the notification area's buttons.
-    if (hover) RoundRect(cv, 0, inset, W, H - 2 * inset, Px(4), fg, g_light ? 20 : 26);
+    if (lifted) {
+        // While dragged: lifted off the taskbar, a solid plate with a soft shadow and a faint edge, as Aux's player.
+        for (int i = 3; i >= 1; i--)
+            RoundRect(cv, -i + 3, inset - i + 4, W - 6 + 2 * i, H - 2 * inset + 2 * i - 3, Px(6) + i, Rgb{ 0, 0, 0 }, 18);
+        RoundRect(cv, 2, inset, W - 4, H - 2 * inset, Px(6), fg, g_light ? 18 : 22);
+        RoundRect(cv, 3, inset + 1, W - 6, H - 2 * inset - 2, Px(6) - 1, g_light ? Rgb{ 255, 255, 255 } : Rgb{ 43, 43, 43 }, 255);
+    } else {
+        if (g_background) RoundRect(cv, 0, inset, W, H - 2 * inset, Px(6), barColor, 240);
+        // Hover highlight like the notification area's buttons.
+        if (hover) RoundRect(cv, 0, inset, W, H - 2 * inset, Px(4), fg, g_light ? 20 : 26);
+    }
     for (const Piece& p : pieces) {
         if (p.haloR) cv.Draw(p.halo, p.x - p.haloR, p.y - p.haloR, p.color, p.haloAlpha * p.alpha / 255);
         if (p.barW) {  // a faint track, the level on top
-            RoundRect(cv, p.barX, p.barY, p.barW, p.barH, p.barH / 2.0, fg, (g_light ? 46 : 64) * p.alpha / 255);
+            RoundRect(cv, p.barX, p.barY, p.barW, p.barH, p.barH / 2.0, fg, (g_light ? 36 : 46) * p.alpha / 255);
             RoundRect(cv, p.barX, p.barY, p.fill, p.barH, p.barH / 2.0, p.barColor, p.alpha);
         }
         if (p.role == Role::Caption)  // one-pixel outline so it reads over the icon's lines
@@ -731,13 +976,13 @@ Canvas Compose(const std::vector<Piece>& pieces, int W, int H, bool hover) {
 }
 
 // Draws the strip for one window: the primary one or a mirror on a secondary taskbar.
-void PaintStrip(HWND wnd, HWND taskbar, bool hover, SIZE& size) {
+void PaintStrip(HWND wnd, HWND taskbar, bool hover, SIZE& size, bool lifted = false) {
     RECT bar;
     GetClientRect(taskbar, &bar);
     int W = 0, H = 0;
     auto pieces = Layout(bar.right - bar.left, bar.bottom - bar.top, W, H);
     if (W <= 0 || H <= 0) return;
-    Canvas cv = Compose(pieces, W, H, hover);
+    Canvas cv = Compose(pieces, W, H, hover, lifted);
 
     HDC screen = GetDC(nullptr);
     HDC mem = CreateCompatibleDC(screen);
@@ -760,7 +1005,7 @@ void PaintStrip(HWND wnd, HWND taskbar, bool hover, SIZE& size) {
 
 void Paint() {
     if (!g_wnd) return;
-    PaintStrip(g_wnd, g_taskbar, g_hover, g_size);
+    PaintStrip(g_wnd, g_taskbar, g_hover && !g_dragging, g_size, g_dragging);
     g_lastW = -1;  // force a re-position with the new size
 }
 
@@ -863,6 +1108,38 @@ void SetMeasureMirrors(bool on) {
     g_wbMirrors = on;
     ReleaseSRWLockExclusive(&g_wbLock);
     if (changed && on && g_wbWake) SetEvent(g_wbWake);  // measure the new taskbar now, not in 5 s
+}
+
+void SetMeasureButtons(bool on) {
+    AcquireSRWLockExclusive(&g_wbLock);
+    bool changed = g_wbButtons != on;
+    g_wbButtons = on;
+    if (!on) g_buttons.clear();
+    ReleaseSRWLockExclusive(&g_wbLock);
+    if (changed && on && g_wbWake) SetEvent(g_wbWake);
+}
+
+// What a dragged strip must not cover on the primary taskbar, as client x spans: its buttons and other programs'
+// windows on it (Aux's player and the like). Explorer's own child windows hold the buttons and the tray.
+std::vector<std::pair<int, int>> TakenSpans() {
+    std::vector<std::pair<int, int>> out;
+    POINT origin{ 0, 0 };
+    ClientToScreen(g_taskbar, &origin);
+    AcquireSRWLockShared(&g_wbLock);
+    if (g_buttonsBar == g_taskbar)
+        for (const RECT& r : g_buttons) out.push_back({ r.left - origin.x, r.right - origin.x });
+    ReleaseSRWLockShared(&g_wbLock);
+    DWORD explorer = 0;
+    GetWindowThreadProcessId(g_taskbar, &explorer);
+    for (HWND c = GetWindow(g_taskbar, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+        DWORD pid = 0;
+        RECT r;
+        GetWindowThreadProcessId(c, &pid);
+        if (c != g_wnd && pid != explorer && pid != GetCurrentProcessId() && IsWindowVisible(c) && GetWindowRect(c, &r) &&
+            r.right > r.left)
+            out.push_back({ r.left - origin.x, r.right - origin.x });
+    }
+    return out;
 }
 
 std::vector<HWND> SecondaryTaskbars() {
@@ -982,9 +1259,68 @@ void SetHover(HWND h, bool on) {
         }
 }
 
+// The strip's position along the taskbar, in client pixels (x, or y on a vertical taskbar).
+int StripPos() {
+    RECT r{};
+    GetWindowRect(g_wnd, &r);
+    MapWindowPoints(nullptr, g_taskbar, (POINT*)&r, 2);  // handles a right-to-left taskbar
+    return g_vertical ? r.top : r.left;
+}
+
+// How far the pointer has moved along the taskbar since the press.
+int DragDelta(POINT now) {
+    if (g_vertical) return now.y - g_pressAt.y;
+    return GetWindowLongW(g_taskbar, GWL_EXSTYLE) & WS_EX_LAYOUTRTL ? g_pressAt.x - now.x : now.x - g_pressAt.x;
+}
+
+void DragTo(POINT now) {
+    const int pos = std::clamp(g_pressPos + DragDelta(now), 0, std::max(0, g_home));  // never over the tray
+    RECT r{};
+    GetWindowRect(g_wnd, &r);
+    MapWindowPoints(nullptr, g_taskbar, (POINT*)&r, 2);
+    SetWindowPos(g_wnd, nullptr, g_vertical ? r.left : pos, g_vertical ? pos : 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// Saves where the strip was dropped and lets Reposition place it in the nearest free gap.
+void Drop() {
+    g_dragging = false;
+    int off = std::max(0, g_home - StripPos());
+    if (off < Px(kSnapHome)) off = 0;
+    const DWORD dip = (DWORD)MulDiv(off, 96, Dpi());
+    HKEY key;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\WirelessBattery", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) ==
+        ERROR_SUCCESS) {
+        if (dip) RegSetValueExW(key, L"TaskbarOffset", 0, REG_DWORD, (const BYTE*)&dip, sizeof(dip));
+        else RegDeleteValueW(key, L"TaskbarOffset");
+        RegCloseKey(key);
+    }
+    Paint();
+    widget::Reposition();
+}
+
 LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+        case WM_LBUTTONDOWN:
+            if (h == g_wnd) {
+                g_pressed = true;
+                g_dragging = false;
+                GetCursorPos(&g_pressAt);
+                g_pressPos = StripPos();
+                SetCapture(h);
+            }
+            return 0;
         case WM_MOUSEMOVE: {
+            if (h == g_wnd && g_pressed) {
+                POINT now;
+                GetCursorPos(&now);
+                if (!g_dragging && std::abs(DragDelta(now)) > Px(kDragSlop)) {
+                    g_dragging = true;
+                    if (g_tip) SendMessageW(g_tip, TTM_POP, 0, 0);
+                    Paint();
+                }
+                if (g_dragging) DragTo(now);
+                return 0;
+            }
             TRACKMOUSEEVENT t{ sizeof(t), TME_LEAVE, h, 0 };
             TrackMouseEvent(&t);
             SetHover(h, true);
@@ -994,8 +1330,25 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             SetHover(h, false);
             return 0;
         case WM_LBUTTONUP:
+            if (h == g_wnd) {
+                const bool dragged = g_dragging;
+                g_pressed = false;  // first, so the WM_CAPTURECHANGED below does nothing
+                if (GetCapture() == h) ReleaseCapture();
+                if (dragged) {  // a drag is not a click
+                    Drop();
+                    return 0;
+                }
+            }
+            PostMessageW(g_notify, g_clickMsg, 0, 0);
+            return 0;
         case WM_RBUTTONUP:
             PostMessageW(g_notify, g_clickMsg, 0, 0);
+            return 0;
+        case WM_CAPTURECHANGED:  // another window took the pointer mid-drag: keep the strip where it is
+            if (h == g_wnd && g_pressed) {
+                g_pressed = false;
+                if (g_dragging) Drop();
+            }
             return 0;
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
@@ -1090,6 +1443,8 @@ void Destroy() {
     g_hover = false;
 }
 
+wchar_t GlyphFor(DeviceKind kind, bool bluetooth) { return Glyph(kind, bluetooth); }
+
 bool Alive() { return g_wnd && IsWindow(g_wnd) && g_taskbar && IsWindow(g_taskbar); }
 
 void SetItems(const std::vector<WidgetItem>& items, const std::wstring& tooltip) {
@@ -1148,6 +1503,7 @@ std::vector<MonitorOption> OtherMonitors() {
 
 bool Reposition() {
     if (!Alive()) return false;
+    if (g_dragging) return true;  // the pointer places it until the drop
     SyncMirrors();
     if (g_primaryHidden) return true;  // only another monitor's taskbar shows the strip
     if (Dpi() != g_lastDpi) { g_lastDpi = Dpi(); Paint(); }
@@ -1170,6 +1526,7 @@ bool Reposition() {
         POINT anchor{ bar.left, tr.top };
         ScreenToClient(g_taskbar, &anchor);
         int top = anchor.y - g_size.cy - Px(2);
+        g_home = top;
         DWORD offset = 0, osz = sizeof(offset);
         if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\WirelessBattery", L"TaskbarOffset", RRF_RT_REG_DWORD, nullptr, &offset,
                          &osz) == ERROR_SUCCESS)
@@ -1220,14 +1577,18 @@ bool Reposition() {
     POINT p{ edge, bar.top };
     ScreenToClient(g_taskbar, &p);
     int left = p.x - g_size.cx - Px(2);
+    g_home = left;
 
-
-    // Optional user override in DPI-independent pixels (e.g. for custom padding).
+    // Where it was dragged to (or set by hand), in DIPs left of its usual place. Away from the tray it keeps to the
+    // free gaps (left-to-right taskbars; Windows 10 narrows its task buttons instead, below).
     DWORD customOffset = 0, sz = sizeof(customOffset);
     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\WirelessBattery", L"TaskbarOffset",
-                     RRF_RT_REG_DWORD, nullptr, &customOffset, &sz) == ERROR_SUCCESS) {
-        left -= Px((int)customOffset);
-    }
+                     RRF_RT_REG_DWORD, nullptr, &customOffset, &sz) != ERROR_SUCCESS)
+        customOffset = 0;
+    left -= Px((int)customOffset);
+    const bool keepClear = customOffset > 0 && !rtl && !g_rebar;
+    SetMeasureButtons(keepClear);
+    if (keepClear) left = widget_rules::FreeSpot(left, g_size.cx, 0, g_home + g_size.cx, TakenSpans(), Px(kClearance));
 
     // Windows 10: Explorer re-expands the task buttons on its own layout passes; narrow them again.
     if (g_rebar && IsWindow(g_rebar)) {
