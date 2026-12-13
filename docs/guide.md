@@ -4,8 +4,9 @@ Everything beyond the [README](../README.md): display options, alerts, installin
 
 ## Display
 
-**On the taskbar (default):** `🎧 30%  🖱 93%` next to the notification area, drawn with the Windows icon font.
-- **Level bar:** a thin bar with round ends sits under each battery percentage, filled to the level, in the taskbar's text colour. Every bar is as wide as "100%", so levels compare at a glance and the strip keeps its width as they change. It turns green while the device charges and when it is full on power, and red when the battery is low (15% or less); the number itself stays in the text colour (this fork's replacement for BatteryHub's ⚡ and ✓). *Show charging* in the menu turns the green, and the tray icon's blue charging bar, off; the hover tooltip still says "charging".
+**On the taskbar (default):** `🎧 30%  🖱 93%` next to the notification area, with the app's own line icons.
+- **Position:** drag the strip to move it along the taskbar. It remembers the place, keeps clear of the Start and app buttons and of other programs' taskbar widgets (moving to the nearest free gap as apps open and close), and goes back beside the notification area when dragged there. The place is stored as `TaskbarOffset` (DIPs left of the usual spot) under `HKCU\Software\WirelessBattery`.
+- **Level bar:** a thin bar with round ends sits under each battery device's icon and percentage, filled to the level, in the taskbar's text colour. Every bar has the same width, so levels compare at a glance and the strip keeps its width as they change. It turns green while the device charges and when it is full on power, and red when the battery is low (15% or less); the number itself stays in the text colour (this fork's replacement for BatteryHub's ⚡ and ✓). *Show charging* in the menu turns the green, and the tray icon's blue charging bar, off; the hover tooltip still says "charging".
 - **Asleep:** dimmed text means the device is asleep and the last known value is shown.
 - **Disconnected (optional):** turn on *Show disconnected devices* to display a dimmed `×` for devices whose driver explicitly reports an offline wireless link. This does not infer disconnection from a missed battery poll; the default remains to hide offline devices.
 - **Two devices of one kind:** with two mice (or two controllers...) both would get the same icon, so each one gets a tiny caption of up to 3 letters in the corner of its icon, taken from its name (`MX`, `PRO`), or a number when the names do not tell them apart. A device that is alone in its kind shows no caption.
@@ -45,10 +46,8 @@ Everything beyond the [README](../README.md): display options, alerts, installin
   - *Hardware on the taskbar*: each reading's source closes when it is off; GPU and VRAM usage (the costliest,
     they load `pdh.dll`) unload it when both are off.
   - *Read batteries from*: *Bluetooth devices and earbuds* (Windows' Bluetooth levels, AirPods / Fast Pair /
-    Galaxy Buds / Nothing Ear, GameSir over Bluetooth, and every Bluetooth HID device), *Phone* (Microsoft Phone
-    Link), *Xbox controllers*, and *HeadsetControl* (more headsets). HeadsetControl is **off by default** in
-    this fork, because it runs `headsetcontrol.exe` about once a minute; switch it on if a headset only shows
-    up through it. The Bluetooth broadcast listener also stops by itself as soon as no AirPods or Bluetooth
+    Galaxy Buds / Nothing Ear, GameSir over Bluetooth, and every Bluetooth HID device) and *Xbox controllers*.
+    The Bluetooth broadcast listener also stops by itself as soon as no AirPods or Bluetooth
     headset needs it.
   - A device switched off with *Show on the taskbar* is no longer opened at all; the menu lists it as *not read
     while hidden*. Exception: when it shares a receiver with a device that is still shown (two devices on one
@@ -95,7 +94,7 @@ original global 15% threshold, independently of the notification setting.
 
 1. Download **`BatteryHub-Setup-<version>.exe`** from [this fork's latest release](https://github.com/ahizechi/Battery/releases/latest).
 2. Run it and click through. It needs **no administrator rights** and **nothing else installed**: no
-   runtimes, no drivers, no vendor apps. HeadsetControl comes bundled.
+   runtimes, no drivers, no vendor apps.
 
 The installer adds a Start menu entry and an uninstaller (*Settings → Apps*), and can start the app
 when you sign in. Prefer no installer? Download `BatteryHub-<version>-portable.zip`, unzip it
@@ -149,13 +148,11 @@ BatteryHub.exe --list     # print every device and its battery level, then exit
 BatteryHub.exe --json     # print a JSON array of devices and battery levels, then exit
 BatteryHub.exe --dump     # every HID collection, HID devices that could not be opened, all USB devices (also ones
                                # without a HID interface) and Bluetooth devices; also saved to %TEMP%\BatteryHub-dump.txt
-BatteryHub.exe --report   # open the "Request support for a device" window
 BatteryHub.exe --demo     # sample devices of every brand instead of real ones (screenshots, checking colors)
 BatteryHub.exe --quit     # close the running instance
 ```
 
-`--list` and `--json` read only the sources switched on under *Read from* (HeadsetControl is off unless you
-switched it on).
+`--list` and `--json` read only the sources switched on under *Read from*.
 
 The Linux build uses the same flags with `wireless-battery` instead of `BatteryHub.exe`, and
 also accepts `--help`. `--json` prints a stable array that scripts and bar widgets can parse:
@@ -169,11 +166,9 @@ also accepts `--help`. `--json` prints a stable array that scripts and bar widge
 `graceSec` is how long the app keeps showing the last known level while the device is asleep.
 Adding new fields is backwards compatible.
 
-**Device not shown?** Right-click the widget or tray icon and choose **Request support for a device...**. Pick the device, check
-what will be sent (it is shown word for word: the device name, its type, its USB/HID ids and interface layout, and your optional
-name and notes) and click **Send**. It goes on the public list at [krisgfx.com/tools](https://krisgfx.com/tools/#requested) and
-opens or updates a GitHub issue. **Copy full report** puts the complete `--dump` on the clipboard for the issue.
-Report data is sent only when you click Send. Official Windows builds can also contact GitHub
+**Device not shown?** Run `BatteryHub.exe --dump` and attach `%TEMP%\BatteryHub-dump.txt` to a
+[GitHub issue](https://github.com/ahizechi/Battery/issues) with the device's name; CONTRIBUTING.md explains
+how to capture its battery protocol. The app sends no device data itself. Official Windows builds can also contact GitHub
 to check for updates, as described in [Updates on Windows](#updates-on-windows); update checks
 do not send device or battery information.
 
@@ -192,17 +187,15 @@ make test VERSION=1.2.3 CHANNEL=test       # device and updater regression tests
 To build the installer and portable zip, install [Inno Setup](https://jrsoftware.org/isinfo.php),
 first build with the intended version (for example `make VERSION=1.2.3 CHANNEL=test`), then run
 `powershell -File installer\build-installer.ps1 -Version 1.2.3`. Packaging rejects a version that
-differs from the executable. It downloads the pinned
-HeadsetControl release and verifies its checksum. GitHub Actions does all of this automatically:
-pushing a tag like `v1.0.0` publishes a release with the installer, the portable zip and the
-HeadsetControl source (as its GPL license requires).
+differs from the executable. GitHub Actions does all of this automatically: pushing a tag like
+`v1.0.0` builds the installer, the portable zip and `SHA256SUMS.txt` into a draft release
+([releasing.md](releasing.md)).
 
 Windows builds also need PowerShell for generating the shared executable/resource version.
 This repository's (`ahizechi/Battery`) version tags build with `CHANNEL=stable`; local builds
 default to `dev`. Other forks and pull requests do not enable official updates automatically.
 
-`BatteryHub.exe` on its own also works. Without `headsetcontrol.exe` next to it (or on `PATH`) you
-just lose the extra headsets.
+`BatteryHub.exe` on its own also works; the portable zip is just that file and the notices.
 
 ## Linux (experimental)
 
@@ -238,30 +231,27 @@ The tray icon works natively on KDE Plasma; GNOME needs an AppIndicator host suc
 (install it plus `linux/wireless-battery.svg` and the binary into `~/.local/`).
 
 Phase 1 covers Logitech, Razer, SteelSeries, Corsair, HyperX, PlayStation, Cooler Master, Glorious,
-Finalmouse and the shared Kysona/Pulsar/ATK/G-Wolves protocols. Bluetooth/UPower fallbacks, HeadsetControl and
+Finalmouse and the shared Kysona/Pulsar/ATK/G-Wolves protocols. Bluetooth/UPower fallbacks and
 the remaining vendors are planned follow-up phases.
 
 ## Limitations
 
 - **Crowded taskbars:** with a very full centered Windows 11 taskbar, the app buttons can reach the widget. On Windows 10 the task-button area is narrowed automatically.
-- **Phones:** read from a file Phone Link writes for the Start menu companion card, which is not a documented API and may change with Phone Link updates. The phone shows while Phone Link reports it as connected; a card older than 3 hours is shown dimmed. The card also says when the phone is charging, which shows as a green level bar.
 - **Sleeping devices:** a device that is asleep may not answer. Its last value stays visible, dimmed. Logitech receivers drop sleeping devices from the link, so their last value is kept for 30 minutes.
 - **HECATE G2 Wireless 7.1 headset** (2.4 GHz dongle `35BB:A009` / `A209`): no battery query for its dongle is documented yet, so it is not read. A USB capture while the HECATE software shows the headset battery (see CONTRIBUTING.md) is the way to add it.
 - **Keychron keyboards:** with stock firmware they only report their battery over Bluetooth (shown via the Bluetooth support). Over the 2.4 GHz receiver or the cable they need firmware with the battery patch ([docs/keychron_keyboard_firmware/README.md](keychron_keyboard_firmware/README.md)); updating the keyboard from Keychron Launcher removes it. Keychron mice are supported.
 - **Baseus AeQur GH02 headset:** the 2.4 GHz dongle (`10D6:4802`, Actions chip) only carries audio, media keys and the chip's firmware-update channel, not the battery. Connect the headset over Bluetooth to see its level (shown via the Bluetooth support when Windows reports one).
 - **Weikav Lucky65 v1 keyboard:** the firmware does not report its battery over the 2.4 GHz dongle (`0603:0351`, Novatek chip). The keyboard has no battery-check shortcut, and the official configurator only connects over the USB cable, not through the dongle, so there is no battery reading to show.
-- **Rapoo:** supported VT mice push their status, so a refresh can wait up to 4 seconds per matching interface. Sleeping mice may stay dimmed with their last reading for up to 30 minutes. Support is for Nordic 54L report `07` and legacy VT3 Pro `BB`; CH584 report `08`, office MT/M-series mice and other firmware protocols are not covered by this driver.
 - **Rapoo:** supported VT mice push their status, so a refresh can wait up to 4 seconds per matching interface. Sleeping mice may stay dimmed with their last reading for up to 30 minutes. Support is for Nordic 54L report `07` and legacy `BB` (VT3 Pro, VT1 Pro Max); CH584 report `08`, office MT/M-series mice and other firmware protocols are not covered by this driver.
 - **GameSir Cyclone Pro:** the dongle carries no battery level, so it is read from the pad over Bluetooth LE. Pair the pad with Windows once (Settings > Bluetooth & devices > Add device > Bluetooth > `GameSir-Cyclone Pro`), and keep playing through the dongle. The PC needs Bluetooth. The level refreshes every 2 minutes, and there is no percentage while charging. Without pairing, the dongle shows as an Xbox controller at "Full". Details in [docs/gamesir_cyclone_pro.md](gamesir_cyclone_pro.md).
 - **RAWM:** the mouse is asked through its receiver, so a sleeping mouse does not answer; it stays dimmed with its last reading for up to 30 minutes and adds about a second to a refresh while it sleeps. Only the Leviathan V4 on the RAWM HS Receiver (`1915:2346`) is tested; the other models are taken from RAWM HUB's device table. The Leviathan V4 GT and NYX60 (VID `373E`, RAWM HUB 3.0) and the RAWM HS keyboards use other protocols and are not covered.
 - **Flydigi:** this driver targets Vader 5 Pro and Apex 5; Bluetooth and other Flydigi models (for example Apex 6) are not covered. Percentages represent coarse battery levels. Apex 5 was tested on real hardware over the 2.4 GHz receiver and a USB cable; Vader 5 Pro follows SDL and Windows hardware traces.
 - **Not supported yet:** MSI wireless mice other than the VERSA 300 ELITE and the CLUTCH GM31 / GM41, MSI wireless keyboards, Razer Kraken headsets and the Barracuda models other than the Barracuda X (2022) on `1532:0550`, HyperX Pulsefire mice other than the Haste 2 Wireless / Haste 2 Core Wireless and the Xbox Wireless Headset on the Xbox adapter: their battery protocols are not documented. The Xbox Wireless Headset works over Bluetooth. A USB capture from an owner (see CONTRIBUTING.md) is the way to add them.
-- **Not supported yet:** MSI wireless mice and keyboards, Razer Kraken headsets and the Barracuda models other than the Barracuda X (2022) on `1532:0550`, other HyperX Pulsefire mice and the Xbox Wireless Headset on the Xbox adapter: their battery protocols are not documented. The Xbox Wireless Headset works over Bluetooth. A USB capture from an owner (see CONTRIBUTING.md) is the way to add them.
 - **Other devices:** some 2.4 GHz devices use undocumented protocols and are not supported yet. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to help add one.
 
 ## How it works
 
-Each vendor driver in [`src/drivers/`](../src/drivers) recognises its devices by USB vendor and product ID, and only ever sends read-only battery queries. Unknown devices are never written to. The generic fallbacks (HID battery usage, Bluetooth, XInput, HeadsetControl) only look at devices no vendor driver has claimed.
+Each vendor driver in [`src/drivers/`](../src/drivers) recognises its devices by USB vendor and product ID, and only ever sends read-only battery queries. Unknown devices are never written to. The generic fallbacks (HID battery usage, Bluetooth, XInput) only look at devices no vendor driver has claimed.
 
 The taskbar widget is a layered child window of `Shell_TrayWnd`, placed left of `TrayNotifyWnd`. If Explorer restarts, it is re-created.
 

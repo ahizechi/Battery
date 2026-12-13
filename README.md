@@ -33,6 +33,7 @@ Right-click the readings on the taskbar:
 - **Hardware on the taskbar** adds CPU, GPU, memory, disk, network and SSD readings. Each stays off, and is not read
   at all, until you switch it on.
 - **Show as tray icons** gives each device its own icon instead of the taskbar strip.
+- Drag the readings to move them along the taskbar; they keep clear of the taskbar's buttons.
 - Rename, reorder or hide devices, and choose which sources Battery reads.
 
 The [guide](docs/guide.md) covers every option, the command line, Linux and building from source.
@@ -49,7 +50,7 @@ through [SECURITY.md](SECURITY.md), and [CONTRIBUTING.md](CONTRIBUTING.md) expla
 ## Privacy
 
 Battery reads and processes everything on your PC. It goes online only to check GitHub for updates (you can turn
-this off) and when you send **Request support for a device**, which shows exactly what it will send first.
+this off).
 
 ## Credits and licence
 

@@ -5,13 +5,11 @@ Battery is a fork of BatteryHub. These are the people and projects whose work it
 ## Credits
 
 - **BatteryHub** by **KrisGFX** and its contributors: the app this fork is built on, nearly all of its
-  code and documentation, and the device research credited below. Its GitHub repository is no longer
-  online. Support KrisGFX on [Ko-fi](https://ko-fi.com/krisgfx) or [PayPal](https://www.paypal.com/paypalme/krisgfx).
+  code and documentation, and the device research credited below
+  ([krisgfx9/Wireless-Device-Battery-Monitor](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor)). Support KrisGFX on [Ko-fi](https://ko-fi.com/krisgfx) or [PayPal](https://www.paypal.com/paypalme/krisgfx).
 - **[TraySense](https://github.com/DMTWEAKS/TraySense)** by DMTWEAKS: the idea of showing hardware
   usage and temperatures on the taskbar. This fork's hardware readings are written separately (TraySense
   is AGPL-3.0); none of its code is used.
-- **[HeadsetControl](https://github.com/Sapd/HeadsetControl)** by Sapd and contributors (GPL-3.0),
-  bundled for extra headsets.
 - App icon by [nik-txt](https://github.com/nik-txt) ([`res/app.svg`](../res/app.svg)).
 - **[Geist](https://github.com/vercel/geist-font)** by Vercel and basement.studio (SIL Open Font License 1.1):
   the taskbar strip's numbers ([`res/Geist-Variable.ttf`](../res/Geist-Variable.ttf); licence in
