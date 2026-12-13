@@ -689,12 +689,12 @@ const wchar_t* HardwareName(hardware::Metric m) {  // menu item and tooltip line
 
 const wchar_t* HardwareShortName(hardware::Metric m) {  // the panel's half-width check boxes
     switch (m) {
-        case hardware::Cpu:     return T(L"CPU usage");
-        case hardware::Gpu:     return T(L"GPU usage");
+        case hardware::Cpu:     return L"CPU";
+        case hardware::Gpu:     return L"GPU";
         case hardware::GpuTemp: return T(L"GPU temp");
-        case hardware::Vram:    return T(L"Video memory");
-        case hardware::Ram:     return T(L"RAM usage");
-        case hardware::Disk:    return T(L"Disk activity");
+        case hardware::Vram:    return L"VRAM";
+        case hardware::Ram:     return L"RAM";
+        case hardware::Disk:    return T(L"Disk");
         case hardware::NetDown: return T(L"Download");
         case hardware::NetUp:   return T(L"Upload");
         case hardware::CpuPower: return T(L"CPU power");
@@ -1046,7 +1046,7 @@ void MoveEntry(const std::wstring& key, int dir) {
 
 // ---- the click panel (flyout.h) ---------------------------------------------------------------
 
-// "Rename device..." -> "Rename device": the panel opens pages, so no command needs a trailing ellipsis.
+// Older translations end commands in "...": the panel opens pages, so no command needs a trailing ellipsis.
 std::wstring Plain(std::wstring s) {
     while (!s.empty() && (s.back() == L'.' || s.back() == 0x2026 || s.back() == L' ')) s.pop_back();
     return s;
@@ -1169,10 +1169,10 @@ std::wstring AlertValue(int threshold) {
 
 flyout::Page AlertPage(const std::wstring& key) {
     flyout::Page p;
-    p.title = T(L"Battery alerts");
+    p.title = T(L"Alerts");
     int selected = alerts::OverrideFor(g_alertOverrides, key);
-    p.rows.push_back(Choice(T(L"Use default (15%)"), selected == alerts::kUseDefault, [key] { SetAlertOverride(key, alerts::kUseDefault); }));
-    p.rows.push_back(Choice(T(L"Disable notifications"), selected == alerts::kDisabled, [key] { SetAlertOverride(key, alerts::kDisabled); }));
+    p.rows.push_back(Choice(T(L"Default (15%)"), selected == alerts::kUseDefault, [key] { SetAlertOverride(key, alerts::kUseDefault); }));
+    p.rows.push_back(Choice(T(L"Off"), selected == alerts::kDisabled, [key] { SetAlertOverride(key, alerts::kDisabled); }));
     for (int level : alerts::kThresholds)
         p.rows.push_back(Chip(std::to_wstring(level) + L"%", selected == level, [key, level] { SetAlertOverride(key, level); }, 4));
     return p;
@@ -1185,7 +1185,7 @@ flyout::Page RenamePage(const std::wstring& key) {
         p.gone = true;
         return p;
     }
-    p.title = Plain(T(L"Rename device..."));
+    p.title = T(L"Rename");
     flyout::Row field;
     field.type = flyout::RowType::Edit;
     field.text = DisplayName(it->second);
@@ -1208,7 +1208,7 @@ flyout::Page RenamePage(const std::wstring& key) {
     flyout::Row save = Action(T(L"Save"), nullptr);
     save.submit = true;
     p.rows.push_back(save);
-    flyout::Row reset = Action(T(L"Reset to original name"), [key] { ResetDeviceName(key); }, g_aliases.count(key) != 0);
+    flyout::Row reset = Action(T(L"Reset name"), [key] { ResetDeviceName(key); }, g_aliases.count(key) != 0);
     reset.back = true;
     p.rows.push_back(reset);
     return p;
@@ -1225,24 +1225,24 @@ flyout::Page DevicePage(const std::wstring& key) {
     p.title = DisplayName(e);
     std::wstring status = StatusLine(e, true);
     if (!status.empty()) p.rows.push_back(Note(status));
-    p.rows.push_back(Check(g_wantWidget ? T(L"Show on the taskbar") : T(L"Show in the tray"), !IsHidden(key), [key] { ToggleHidden(key); }));
+    p.rows.push_back(Check(T(L"Show"), !IsHidden(key), [key] { ToggleHidden(key); }));
     std::vector<TrayEntry*> shown = OrderedEntries(true);
     auto pos = std::find(shown.begin(), shown.end(), &e);
     bool canLeft = pos != shown.end() && pos != shown.begin();
     bool canRight = pos != shown.end() && pos + 1 != shown.end();
     if (pos != shown.end() && shown.size() > 1) {
         // Side by side, as a pair of buttons.
-        flyout::Row before = Action(g_wantWidget ? T(L"Move left") : T(L"Move up"), [key] { MoveEntry(key, -1); }, canLeft);
-        flyout::Row after = Action(g_wantWidget ? T(L"Move right") : T(L"Move down"), [key] { MoveEntry(key, +1); }, canRight);
+        flyout::Row before = Action(g_wantWidget ? T(L"Left") : T(L"Up"), [key] { MoveEntry(key, -1); }, canLeft);
+        flyout::Row after = Action(g_wantWidget ? T(L"Right") : T(L"Down"), [key] { MoveEntry(key, +1); }, canRight);
         before.chip = after.chip = true;
         before.columns = after.columns = 2;
         p.rows.push_back(before);
         p.rows.push_back(after);
     }
-    flyout::Row rename = Action(Plain(T(L"Rename device...")), nullptr);
+    flyout::Row rename = Action(T(L"Rename"), nullptr);
     rename.open = [key] { return RenamePage(key); };
     p.rows.push_back(rename);
-    p.rows.push_back(Picker(T(L"Battery alerts"), AlertValue(alerts::OverrideFor(g_alertOverrides, key)), [key] { return AlertPage(key); }));
+    p.rows.push_back(Picker(T(L"Alerts"), AlertValue(alerts::OverrideFor(g_alertOverrides, key)), [key] { return AlertPage(key); }));
     return p;
 }
 
@@ -1253,7 +1253,7 @@ std::wstring PollLabel(DWORD s) {
 
 flyout::Page PollPage() {
     flyout::Page p;
-    p.title = T(L"Check battery every");
+    p.title = T(L"Check every");
     for (DWORD s : POLL_SECONDS) p.rows.push_back(Chip(PollLabel(s), s * 1000 == g_pollIntervalMs, [s] { SetPollSeconds(s); }, 4));
     return p;
 }
@@ -1261,38 +1261,38 @@ flyout::Page PollPage() {
 flyout::Page ModePage() {
     flyout::Page p;
     p.title = T(L"Show as");
-    p.rows.push_back(Choice(T(L"Show on the taskbar"), g_wantWidget, [] { SetMode(true); }));
-    p.rows.push_back(Choice(T(L"Show as tray icons"), !g_wantWidget, [] { SetMode(false); }));
+    p.rows.push_back(Choice(T(L"Taskbar"), g_wantWidget, [] { SetMode(true); }));
+    p.rows.push_back(Choice(T(L"Tray icons"), !g_wantWidget, [] { SetMode(false); }));
     return p;
 }
 
 flyout::Page MonitorPage() {
     flyout::Page p;
-    p.title = T(L"Show the widget on");
+    p.title = T(L"Monitor");
     auto monitors = widget::OtherMonitors();
     bool found = g_widgetMonitor == L"all" || g_widgetMonitor == L"main";
-    p.rows.push_back(Choice(T(L"All monitors"), g_widgetMonitor == L"all", [] { SetWidgetMonitor(L"all"); }));
-    p.rows.push_back(Choice(T(L"Main monitor only"), g_widgetMonitor == L"main", [] { SetWidgetMonitor(L"main"); }));
+    p.rows.push_back(Choice(T(L"All"), g_widgetMonitor == L"all", [] { SetWidgetMonitor(L"all"); }));
+    p.rows.push_back(Choice(T(L"Main"), g_widgetMonitor == L"main", [] { SetWidgetMonitor(L"main"); }));
     for (const auto& m : monitors) {
         found |= m.id == g_widgetMonitor;
         std::wstring id = m.id;
-        p.rows.push_back(Choice(TF(L"{monitor} only", { { L"monitor", m.label } }), m.id == g_widgetMonitor, [id] { SetWidgetMonitor(id); }));
+        p.rows.push_back(Choice(m.label, m.id == g_widgetMonitor, [id] { SetWidgetMonitor(id); }));
     }
-    if (!found) p.rows.push_back(Note(T(L"Chosen monitor (not connected, shown on main)")));
+    if (!found) p.rows.push_back(Note(T(L"Not connected, on main")));
     return p;
 }
 
 std::wstring MonitorValue() {
-    if (g_widgetMonitor == L"all") return T(L"All monitors");
-    if (g_widgetMonitor == L"main") return T(L"Main monitor only");
+    if (g_widgetMonitor == L"all") return T(L"All");
+    if (g_widgetMonitor == L"main") return T(L"Main");
     for (const auto& m : widget::OtherMonitors())
         if (m.id == g_widgetMonitor) return m.label;
-    return T(L"Main monitor only");
+    return T(L"Main");
 }
 
 flyout::Page HardwareRatePage() {
     flyout::Page p;
-    p.title = T(L"Refresh every");
+    p.title = T(L"Refresh");
     for (UINT s : HARDWARE_SECONDS)
         p.rows.push_back(Chip(TF(L"{seconds} s", { { L"seconds", std::to_wstring(s) } }), s == g_hardwareSeconds, [s] { SetHardwareSeconds(s); }, 3));
     return p;
@@ -1300,13 +1300,13 @@ flyout::Page HardwareRatePage() {
 
 flyout::Page HardwarePage() {
     flyout::Page p;
-    p.title = T(L"Hardware on the taskbar");
+    p.title = T(L"Hardware");
     for (hardware::Metric m : kHardwareOrder) {  // two to a line, with the short names
         flyout::Row r = Check(HardwareShortName(m), (g_hardwareMask & hardware::Bit(m)) != 0, [m] { ToggleHardwareMetric(m); }, g_wantWidget);
         r.columns = 2;
         p.rows.push_back(std::move(r));
     }
-    p.rows.push_back(Picker(T(L"Refresh every"), TF(L"{seconds} s", { { L"seconds", std::to_wstring(g_hardwareSeconds) } }), HardwareRatePage,
+    p.rows.push_back(Picker(T(L"Refresh"), TF(L"{seconds} s", { { L"seconds", std::to_wstring(g_hardwareSeconds) } }), HardwareRatePage,
                             g_wantWidget && g_hardwareMask != 0));
     return p;
 }
@@ -1331,7 +1331,7 @@ flyout::Page LanguagePage() {
         std::wstring code = lang.code;
         choice(lang.name, on, [pick, code] { pick(code); });
     }
-    flyout::Row add = Action(Plain(T(L"Add your own language...")), [] { i18n::OpenUserFolder(); });
+    flyout::Row add = Action(T(L"Add language"), [] { i18n::OpenUserFolder(); });
     add.closes = true;
     p.rows.push_back(add);
     return p;
@@ -1366,33 +1366,33 @@ flyout::Page SettingsPage() {
     };
 
     add(0, Picker(T(L"Show as"), w ? T(L"Taskbar") : T(L"Tray icons"), ModePage));
-    add(0, Check(T(L"Background behind taskbar text"), g_widgetBackground, [] { SetWidgetBackground(!g_widgetBackground); }, w));
-    add(0, Check(T(L"Icons above percentages"), g_stacked, [] { SetStacked(!g_stacked); }, w));
+    add(0, Check(T(L"Background"), g_widgetBackground, [] { SetWidgetBackground(!g_widgetBackground); }, w));
+    add(0, Check(T(L"Stack icons"), g_stacked, [] { SetStacked(!g_stacked); }, w));
     add(0, Check(T(L"Brand colors"), g_brandColors, [] { SetBrandColors(!g_brandColors); }));
-    add(0, Check(T(L"Show charging"), g_showCharging, ToggleShowCharging));
-    if (!widget::OtherMonitors().empty()) add(0, Picker(T(L"Show the widget on"), MonitorValue(), MonitorPage, w));
+    add(0, Check(T(L"Charging"), g_showCharging, ToggleShowCharging));
+    if (!widget::OtherMonitors().empty()) add(0, Picker(T(L"Monitor"), MonitorValue(), MonitorPage, w));
     unsigned on = 0;
     for (hardware::Metric m : kHardwareOrder) on += (g_hardwareMask & hardware::Bit(m)) ? 1 : 0;
-    add(0, Picker(T(L"Hardware on the taskbar"), on ? std::to_wstring(on) : T(L"Off"), HardwarePage, w));
+    add(0, Picker(T(L"Hardware"), on ? std::to_wstring(on) : T(L"Off"), HardwarePage, w));
 
-    add(1, Check(T(L"Hide last known / asleep devices"), g_hideLastKnown, [] { SetHideLastKnown(!g_hideLastKnown); }));
-    add(1, Check(T(L"Show disconnected devices"), g_showDisconnectedDevices,
+    add(1, Check(T(L"Hide asleep"), g_hideLastKnown, [] { SetHideLastKnown(!g_hideLastKnown); }));
+    add(1, Check(T(L"Show disconnected"), g_showDisconnectedDevices,
                  [] { SetShowDisconnectedDevices(!g_showDisconnectedDevices); }));
-    add(1, Check(T(L"Bluetooth devices and earbuds"), g_readBluetooth, [] { ToggleSource(g_readBluetooth, L"ReadBluetooth"); }));
-    add(1, Check(T(L"Xbox controllers"), g_readXInput, [] { ToggleSource(g_readXInput, L"ReadXInput"); }));
-    add(1, Picker(T(L"Check battery every"), PollLabel(g_pollIntervalMs / 1000), PollPage));
+    add(1, Check(T(L"Bluetooth"), g_readBluetooth, [] { ToggleSource(g_readBluetooth, L"ReadBluetooth"); }));
+    add(1, Check(T(L"Xbox"), g_readXInput, [] { ToggleSource(g_readXInput, L"ReadXInput"); }));
+    add(1, Picker(T(L"Check every"), PollLabel(g_pollIntervalMs / 1000), PollPage));
 
     add(2, Picker(T(L"Language"), LanguageValue(), LanguagePage));
-    add(2, Check(T(L"Start with Windows"), AutostartEnabled(), [] { SetAutostart(!AutostartEnabled()); }));
+    add(2, Check(T(L"Autostart"), AutostartEnabled(), [] { SetAutostart(!AutostartEnabled()); }));
     if (updates::Supported()) {
-        add(2, Check(T(L"Automatically check for updates"), updates::AutomaticEnabled(), [] { updates::ToggleAutomatic(); }));
+        add(2, Check(T(L"Update checks"), updates::AutomaticEnabled(), [] { updates::ToggleAutomatic(); }));
         flyout::Row update = Action(Plain(updates::MenuLabel()), [] { updates::Activate(g_hwnd); }, !updates::Busy());
         update.closes = true;
         add(2, update);
     } else {  // a build from source updates itself only by being rebuilt
-        add(2, Note(T(L"Development build: updates come with official releases.")));
+        add(2, Note(T(L"Dev build: no updates")));
     }
-    flyout::Row support = Action(Plain(T(L"Support the project...")), [] {
+    flyout::Row support = Action(T(L"Support"), [] {
         ShellExecuteW(nullptr, L"open", L"https://www.paypal.com/paypalme/krisgfx", nullptr, nullptr, SW_SHOWNORMAL);
     });
     support.closes = true;
@@ -1406,7 +1406,7 @@ flyout::Page HomePage() {
     std::vector<TrayEntry*> all = OrderedEntries(false);
     if (all.empty()) p.rows.push_back(Note(T(L"No devices with battery info found")));
     for (TrayEntry* e : all) p.rows.push_back(DeviceRow(*e));
-    p.footer.push_back(Action(T(L"Refresh now"), [] { SetEvent(g_refreshEvt); }));
+    p.footer.push_back(Action(T(L"Refresh"), [] { SetEvent(g_refreshEvt); }));
     flyout::Row settings = Action(T(L"Settings"), nullptr);
     settings.open = SettingsPage;
     p.footer.push_back(settings);
