@@ -372,7 +372,9 @@ bool HasSystemFamily(const wchar_t* name) {
 }
 
 bool MakeText() {
-    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory5), reinterpret_cast<IUnknown**>(&g->dw))))
+    // The shared factory (the strip already holds it) reuses Windows' font cache. An isolated one rebuilt the
+    // system font list on every open, about 47 ms of CPU each time.
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory5), reinterpret_cast<IUnknown**>(&g->dw))))
         return false;
     const void* data = nullptr;
     DWORD size = 0;
