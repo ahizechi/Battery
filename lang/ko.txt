@@ -54,13 +54,6 @@ Low = 부족
 Critical = 매우 부족
 Empty = 방전
 
-# 기기 유형 (지원 요청 창)
-mouse = 마우스
-keyboard = 키보드
-headset = 헤드셋
-controller = 게임 컨트롤러
-other = 기타
-
 # 기기 연결 방식
 2.4 GHz dongle = 2.4 GHz 동글
 2.4 GHz dongle or USB = 2.4 GHz 동글 또는 USB

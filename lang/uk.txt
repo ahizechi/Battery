@@ -54,13 +54,6 @@ Low = Низький
 Critical = Критичний
 Empty = Розряджений
 
-# Device types (request window)
-mouse = миша
-headset = гарнітура
-keyboard = клавіатура
-controller = контролер
-other = інше
-
 # How a device is connected
 2.4 GHz dongle = Донгл 2.4 GHz
 2.4 GHz dongle or USB = Донгл 2.4 GHz або USB
