@@ -19,16 +19,26 @@ HWND g_wnd, g_taskbar, g_tip, g_notify, g_rebar;
 UINT g_clickMsg;
 bool g_light, g_hover;
 // The strip can be dragged along the taskbar, like Aux's player (Zek, 13 Dec 2026). A press becomes a drag once the
-// pointer travels kDragSlop; the drop is saved as TaskbarOffset, in DIPs from its usual place beside the tray. During
-// the drag and after it, it keeps to the free gaps between the taskbar's buttons and other programs' widgets.
-bool g_pressed, g_dragging;
-bool g_dragAway;            // this drag has been kSnapHome from the usual place (widget_rules::DragSpot)
+// pointer travels kDragSlop. It then follows the pointer exactly, over whatever is there (Zek, 23 Dec 2026: hopping past
+// things "looks ugly"). Let go, it glides into the nearest free gap between the taskbar's buttons and other programs'
+// widgets, saved as TaskbarOffset, in DIPs from its usual place beside the tray.
+bool g_pressed;
+bool g_dragging;            // lifted: from the first move of a drag until it has settled
+bool g_settling;            // let go, gliding from g_settleFrom to g_settleTo
+int g_settleFrom, g_settleTo;
+ULONGLONG g_settleStart;
+int g_dropAt = -1;          // where it was let go, while it glides from there (-1: called off with Esc)
+int g_restAt;               // where it rested before the drag: Esc takes it back there
+constexpr UINT_PTR kSettleTimer = 1;
+constexpr int kSettleMs = 160;
+// Set on the strip while it is lifted. Aux's player sets it too: each leaves the other where it is until it has settled.
+constexpr wchar_t kMovingProp[] = L"TaskbarWidgetMoving";
 HWND g_leftPress, g_rightPress;  // the strip each mouse button went down on: only a release there is a click
 POINT g_pressAt;            // screen point of the press
 int g_pressPos;             // the strip's client x (y on a vertical taskbar) when pressed
 int g_home;                 // client x (y) of its usual place beside the tray, from the last Reposition
 constexpr int kDragSlop = 4;     // pixels at 100% before a press becomes a drag
-constexpr int kSnapHome = 12;    // dropped this close to its usual place, it goes back there
+constexpr int kSnapHome = 12;    // let go this close to its usual place, it goes back there
 constexpr int kClearance = 6;    // kept free on each side of a button or another program's widget
 bool g_background;  // opaque rounded plate behind the text, for transparent / restyled taskbars
 bool g_stacked;     // icon above the percentage (setting, PR #525)
@@ -1122,17 +1132,10 @@ void SetMeasureButtons(bool on) {
     if (changed && on && g_wbWake) SetEvent(g_wbWake);
 }
 
-// What a dragged strip must not cover on the primary taskbar, as client x spans: its buttons and other programs'
-// windows on it (Aux's player and the like). Explorer's own child windows hold the buttons and the tray. A window wider
-// than a third of the taskbar is a backdrop some taskbar tool lays over all of it, not a widget to step around.
-std::vector<std::pair<int, int>> TakenSpans() {
-    std::vector<std::pair<int, int>> out;
-    POINT origin{ 0, 0 };
-    ClientToScreen(g_taskbar, &origin);
-    AcquireSRWLockShared(&g_wbLock);
-    if (g_buttonsBar == g_taskbar)
-        for (const RECT& r : g_buttons) out.push_back({ r.left - origin.x, r.right - origin.x });
-    ReleaseSRWLockShared(&g_wbLock);
+// Other programs' windows on the primary taskbar (Aux's player and the like). A window wider than a third of the taskbar
+// is a backdrop some taskbar tool lays over all of it, not a widget to step around.
+std::vector<HWND> OtherWidgets() {
+    std::vector<HWND> out;
     DWORD explorer = 0;
     GetWindowThreadProcessId(g_taskbar, &explorer);
     RECT bar{};
@@ -1143,7 +1146,37 @@ std::vector<std::pair<int, int>> TakenSpans() {
         GetWindowThreadProcessId(c, &pid);
         if (c != g_wnd && pid != explorer && pid != GetCurrentProcessId() && IsWindowVisible(c) && GetWindowRect(c, &r) &&
             r.right > r.left && r.right - r.left <= bar.right / 3)
-            out.push_back({ r.left - origin.x, r.right - origin.x });
+            out.push_back(c);
+    }
+    return out;
+}
+
+// Whether one of them is being dragged, perhaps across the strip: it has the mouse, or says it is moving. Then the strip
+// stays put, neither making room nor raising itself, until that one has settled.
+bool OtherWidgetMoving() {
+    for (HWND c : OtherWidgets()) {
+        if (GetPropW(c, kMovingProp)) return true;
+        GUITHREADINFO gui{ sizeof(gui) };
+        if (GetGUIThreadInfo(GetWindowThreadProcessId(c, nullptr), &gui) && gui.hwndCapture &&
+            (gui.hwndCapture == c || IsChild(c, gui.hwndCapture)))
+            return true;
+    }
+    return false;
+}
+
+// What the strip must not rest on, as client x spans of the primary taskbar: its buttons and other programs' widgets.
+// Explorer's own child windows hold the buttons and the tray.
+std::vector<std::pair<int, int>> TakenSpans() {
+    std::vector<std::pair<int, int>> out;
+    POINT origin{ 0, 0 };
+    ClientToScreen(g_taskbar, &origin);
+    AcquireSRWLockShared(&g_wbLock);
+    if (g_buttonsBar == g_taskbar)
+        for (const RECT& r : g_buttons) out.push_back({ r.left - origin.x, r.right - origin.x });
+    ReleaseSRWLockShared(&g_wbLock);
+    for (HWND c : OtherWidgets()) {
+        RECT r;
+        if (GetWindowRect(c, &r)) out.push_back({ r.left - origin.x, r.right - origin.x });
     }
     return out;
 }
@@ -1283,10 +1316,8 @@ int DragDelta(POINT now) {
 // taskbar. Windows 10 narrows its task buttons instead (g_rebar).
 bool KeepsClear() { return !g_vertical && !g_rebar && !(GetWindowLongW(g_taskbar, GWL_EXSTYLE) & WS_EX_LAYOUTRTL); }
 
-void DragTo(POINT now) {
-    const int pos = widget_rules::DragSpot(g_pressPos + DragDelta(now), g_vertical ? g_size.cy : g_size.cx, g_home,
-                                           Px(kSnapHome), g_dragAway,
-                                           KeepsClear() ? TakenSpans() : std::vector<std::pair<int, int>>{}, Px(kClearance));
+// Moves the strip along the taskbar, and nothing else about it.
+void MoveStrip(int pos) {
     RECT r{};
     GetWindowRect(g_wnd, &r);
     MapWindowPoints(nullptr, g_taskbar, (POINT*)&r, 2);
@@ -1294,25 +1325,29 @@ void DragTo(POINT now) {
     SetWindowPos(g_wnd, nullptr, g_vertical ? r.left : pos, g_vertical ? pos : 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
-// The press has moved far enough: lifts the strip and holds what a drag needs until EndDrag.
+// The press has moved far enough: lifts the strip, above everything it may cross, and holds what a drag needs.
 void StartDrag() {
     g_dragging = true;
-    g_dragAway = false;
+    SetPropW(g_wnd, kMovingProp, (HANDLE)1);
     if (g_tip) SendMessageW(g_tip, TTM_ACTIVATE, FALSE, 0);
     // The strip never has the keyboard, so Esc reaches it as a hotkey, and the program in front does not see it.
     RegisterHotKey(g_wnd, kEscHotkey, MOD_NOREPEAT, VK_ESCAPE);
     if (KeepsClear()) SetMeasureButtons(true);
     PostMessageW(g_notify, g_clickMsg, 1, 0);  // an open panel would stay behind at the old place
+    SetWindowPos(g_wnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     Paint();
 }
 
+// The strip has settled: puts it down.
 void EndDrag() {
-    g_dragging = false;
+    g_dragging = g_settling = false;
+    KillTimer(g_wnd, kSettleTimer);
     UnregisterHotKey(g_wnd, kEscHotkey);
+    RemovePropW(g_wnd, kMovingProp);
     if (g_tip) SendMessageW(g_tip, TTM_ACTIVATE, TRUE, 0);
     Paint();
     widget::Reposition();
-    // It may have hopped away from the pointer, or come back under it.
+    // It may have glided away from the pointer, or come back under it.
     POINT p;
     const bool over = GetCursorPos(&p) && WindowFromPoint(p) == g_wnd;
     if (over) {
@@ -1322,15 +1357,42 @@ void EndDrag() {
     SetHover(g_wnd, over);
 }
 
-// Saves where the strip was let go; Reposition then keeps it there.
-void Drop() {
+// Glides the strip to `to` and puts it down there; at once when it is there already or Windows' animations are off.
+void Settle(int to) {
+    UnregisterHotKey(g_wnd, kEscHotkey);
+    BOOL animate = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
+    g_settleFrom = StripPos();
+    g_settleTo = to;
+    g_settleStart = GetTickCount64();
+    g_settling = animate && to != g_settleFrom && SetTimer(g_wnd, kSettleTimer, USER_TIMER_MINIMUM, nullptr);
+    if (!g_settling) EndDrag();
+}
+
+void SettleStep() {
+    const double t = std::min(1.0, (double)(GetTickCount64() - g_settleStart) / kSettleMs);
+    const double left = (1 - t) * (1 - t) * (1 - t);  // fast at first, then easing in
+    MoveStrip(g_settleTo + (int)std::lround((g_settleFrom - g_settleTo) * left));
+    if (t >= 1) EndDrag();
+}
+
+// The strip was let go at `at`: saves the free place nearest to that and settles there.
+void Drop(int at) {
     if (!widget::Alive()) return;  // the taskbar went away under it: there is no place to save
-    int off = std::max(0, g_home - StripPos());
-    if (off < Px(kSnapHome)) off = 0;
-    const DWORD dip = (DWORD)MulDiv(off, 96, Dpi());
+    g_dropAt = at;
+    const int to = widget_rules::DropSpot(at, g_vertical ? g_size.cy : g_size.cx, g_home, Px(kSnapHome),
+                                          KeepsClear() ? TakenSpans() : std::vector<std::pair<int, int>>{}, Px(kClearance));
+    const DWORD dip = (DWORD)MulDiv(std::max(0, std::max(0, g_home) - to), 96, Dpi());
     if (dip) RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"TaskbarOffset", REG_DWORD, &dip, sizeof(dip));
     else RegDeleteKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"TaskbarOffset");
-    EndDrag();
+    Settle(to);
+}
+
+// Where the pointer was, on screen, when this mouse message was made.
+POINT ScreenPoint(HWND h, LPARAM lp) {
+    POINT p{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+    ClientToScreen(h, &p);
+    return p;
 }
 
 LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1340,9 +1402,14 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             g_rightPress = nullptr;
             if (h == g_wnd) {
                 g_pressed = true;
-                g_dragging = false;
-                GetCursorPos(&g_pressAt);
+                g_pressAt = ScreenPoint(h, lp);
                 g_pressPos = StripPos();
+                g_restAt = g_settling ? g_settleTo : g_pressPos;
+                if (g_settling) {  // caught in mid-glide: the drag goes on from here
+                    g_settling = false;
+                    KillTimer(h, kSettleTimer);
+                    RegisterHotKey(h, kEscHotkey, MOD_NOREPEAT, VK_ESCAPE);
+                }
                 SetCapture(h);
             }
             return 0;
@@ -1356,10 +1423,9 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 }
                 if (!g_pressed) return 0;  // cancelled with Esc: nothing until the button is up
-                POINT now;
-                GetCursorPos(&now);
-                if (!g_dragging && std::abs(DragDelta(now)) > Px(kDragSlop)) StartDrag();
-                if (g_dragging) DragTo(now);
+                const int delta = DragDelta(ScreenPoint(h, lp));
+                if (!g_dragging && std::abs(delta) > Px(kDragSlop)) StartDrag();
+                if (g_dragging) MoveStrip(std::clamp(g_pressPos + delta, 0, std::max(0, g_home)));  // never over the tray
                 return 0;
             }
             TRACKMOUSEEVENT t{ sizeof(t), TME_LEAVE, h, 0 };
@@ -1373,7 +1439,7 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_LBUTTONUP: {
             const bool pressed = h == g_wnd ? g_pressed : g_leftPress == h;
-            const bool dragged = h == g_wnd && g_dragging;
+            const bool dragged = h == g_wnd && pressed && g_dragging;
             g_leftPress = nullptr;
             if (h == g_wnd) {
                 g_pressed = false;  // first, so the WM_CAPTURECHANGED below does nothing
@@ -1381,7 +1447,7 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
             RECT area;
             GetClientRect(h, &area);
-            if (dragged) Drop();  // a drag is not a click
+            if (dragged) Drop(StripPos());  // a drag is not a click
             else if (pressed && PtInRect(&area, { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) })) PostMessageW(g_notify, g_clickMsg, 0, 0);
             return 0;
         }
@@ -1389,20 +1455,24 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_rightPress == h) PostMessageW(g_notify, g_clickMsg, 0, 0);
             g_rightPress = nullptr;
             return 0;
-        case WM_CAPTURECHANGED:  // another window took the pointer mid-drag: keep the strip where it is
+        case WM_CAPTURECHANGED:  // another window took the pointer mid-drag: the strip is let go here
             if (h == g_wnd) {
                 g_leftPress = nullptr;
                 if (g_pressed) {
                     g_pressed = false;
-                    if (g_dragging) Drop();
+                    if (g_dragging) Drop(StripPos());
                 }
             }
             return 0;
         case WM_HOTKEY:  // Esc: back to where the drag started. The capture stays, so no other window gets the release
-            if (wp == kEscHotkey && g_dragging) {
+            if (wp == kEscHotkey && g_pressed && g_dragging) {
                 g_pressed = false;
-                EndDrag();
+                g_dropAt = -1;
+                Settle(g_restAt);
             }
+            return 0;
+        case WM_TIMER:
+            if (wp == kSettleTimer && g_settling) SettleStep();
             return 0;
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
@@ -1411,12 +1481,8 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             widget::Reposition();
             return 0;
         case kButtonsMsg:
-            if (g_dragging) {
-                POINT now;
-                if (GetCursorPos(&now)) DragTo(now);
-            } else {
-                widget::Reposition();
-            }
+            if (g_settling && g_dropAt >= 0) Drop(g_dropAt);  // a quick drag ended before the buttons were known
+            else widget::Reposition();
             return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
@@ -1496,7 +1562,7 @@ void Destroy() {
     g_trayMovePending = false;  // a posted move dies with the window below
     // The taskbar can go away in the middle of a drag (Explorer restarts): forget the drag, saving nothing, before the
     // window goes and its capture with it. The Esc hotkey dies with the window.
-    g_pressed = g_dragging = false;
+    g_pressed = g_dragging = g_settling = false;
     g_leftPress = g_rightPress = nullptr;
     for (auto& m : g_mirrors) DestroyMirror(m);
     g_mirrors.clear();
@@ -1569,9 +1635,10 @@ std::vector<MonitorOption> OtherMonitors() {
 
 bool Reposition() {
     if (!Alive()) return false;
-    // While the button is down the pointer places the strip; only g_home is kept up to date, so a drop is measured from
-    // where the tray is now.
-    if (!g_pressed) {
+    // While the button is down the pointer places the strip, then the glide does; only g_home is kept up to date, so a
+    // drop is measured from where the tray is now.
+    const bool held = g_pressed || g_dragging;
+    if (!held) {
         SyncMirrors();
         if (g_primaryHidden) {  // only another monitor's taskbar shows the strip
             SetMeasureButtons(false);
@@ -1587,7 +1654,7 @@ bool Reposition() {
     // The taskbar can be moved between a horizontal and a vertical edge while the app runs.
     bool vertical = bar.bottom - bar.top > bar.right - bar.left;
     if (vertical != g_vertical) {
-        if (g_pressed) return true;
+        if (held) return true;
         g_vertical = vertical;
         Paint();
     }
@@ -1600,7 +1667,7 @@ bool Reposition() {
         ScreenToClient(g_taskbar, &anchor);
         int top = anchor.y - g_size.cy - Px(2);
         g_home = top;
-        if (g_pressed) return true;
+        if (held) return true;
         SetMeasureButtons(false);  // nothing to step around here
         top -= Px(SavedOffset(L"TaskbarOffset"));
         top = std::clamp(top, 0, (int)std::max<LONG>(0, client.bottom - g_size.cy));
@@ -1650,7 +1717,8 @@ bool Reposition() {
     ScreenToClient(g_taskbar, &p);
     int left = p.x - g_size.cx - Px(2);
     g_home = left;
-    if (g_pressed) return true;
+    if (held) return true;
+    if (IsWindowVisible(g_wnd) && OtherWidgetMoving()) return true;  // it may be crossing the strip
 
     // Where it was dragged to (or set by hand), in DIPs left of its usual place. Away from the tray it keeps to the
     // free gaps (left-to-right taskbars; Windows 10 narrows its task buttons instead, below).

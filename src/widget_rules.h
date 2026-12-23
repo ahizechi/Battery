@@ -43,18 +43,14 @@ inline int FreeSpot(int want, int w, int lo, int hi, std::vector<std::pair<int, 
     return best;
 }
 
-// Where the strip shows while it is dragged with the pointer asking for `want`: the free gap nearest to it, so it
-// hops over buttons and other programs' widgets instead of sliding across them, and stays put when let go. Within
-// `snap` of its usual place `home` it goes exactly there, even if another widget has moved in meanwhile: the usual
-// place is the strip's own, and those widgets make room. `away` starts false and turns true once the drag has been
-// `snap` from home; the pull applies only from then on, so a drag that starts at home follows from the first pixel.
-inline int DragSpot(int want, int w, int home, int snap, bool& away, const std::vector<std::pair<int, int>>& taken, int gap) {
+// Where the strip goes when it is let go at `at`: its usual place `home` from within `snap` of it, even if another
+// widget has moved in meanwhile (the usual place is the strip's own, and those widgets make room); else the free spot
+// nearest to where it is.
+inline int DropSpot(int at, int w, int home, int snap, const std::vector<std::pair<int, int>>& taken, int gap) {
     home = std::max(0, home);
-    const int pos = std::clamp(want, 0, home);  // never over the notification area
-    if (home - pos >= snap) away = true;
-    if (away && home - pos < snap) return home;
-    const int spot = FreeSpot(pos, w, 0, home + w, taken, gap);
-    return away && home - spot < snap ? home : spot;
+    if (home - at < snap) return home;
+    const int spot = FreeSpot(at, w, 0, home + w, taken, gap);
+    return home - spot < snap ? home : spot;
 }
 
 }  // namespace widget_rules

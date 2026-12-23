@@ -1,8 +1,7 @@
 # End-to-end test of dragging the taskbar strip: the real BatteryHub.exe through its entry point, dragged with real
 # pointer input (the cursor is put back afterwards). Checks that a drag moves the strip and is not a click, that the
-# place is saved and kept after a restart, that the strip never covers the taskbar's buttons or another program's
-# widget, not even on the way, and stays where it was let go, that Esc calls a drag off and a right-click does not
-# interrupt it, that a press let go elsewhere is not a click, and that a drag back to the tray puts it in its usual place.
+# place is saved and kept after a restart, that the strip follows the pointer exactly along the whole taskbar but never
+# comes to rest on a button or another program's widget, that Esc calls a drag off and a right-click does not interrupt it, that a press let go elsewhere is not a click, and that a drag back to the tray puts it in its usual place.
 #
 # Needs an interactive desktop with a horizontal, left-to-right Windows 11 taskbar on the main screen; no other
 # BatteryHub may be running. HKCU\Software\WirelessBattery is saved first and restored at the end, whatever happens.
@@ -97,7 +96,7 @@ function Widgets {
 }
 function Over($spans, $r) { @($spans | Where-Object { $_[0] -lt $r.R -and $_[1] -gt $r.L }).Count }
 function Press { [Drag]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 }
-function Release { [Drag]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 300 }
+function Release { [Drag]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 500 }  # it glides into place
 function MoveTo([int]$x, [int]$y) { [Drag]::SetCursorPos($x, $y) | Out-Null; [Drag]::mouse_event(1, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 25 }
 function Middle { $r = StripRect; [int](($r.L + $r.R) / 2); [int](($r.T + $r.B) / 2) }
 # Presses on the strip's middle, moves the pointer by dx in steps, and releases.
@@ -109,7 +108,7 @@ function DragBy([int]$dx) {
   for ($i = 1; $i -le $steps; $i++) { [Drag]::SetCursorPos($x + [int]($dx * $i / $steps), $y) | Out-Null; [Drag]::mouse_event(1, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 25 }
   Start-Sleep -Milliseconds 100
   $script:midDrag = StripRect
-  [Drag]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 300
+  Release
 }
 
 $mutex = $null
@@ -160,20 +159,23 @@ try {
     Start-Sleep -Seconds 3  # the buttons are read on another thread
     $r = StripRect
     Check ((Over (Buttons) $r) -eq 0) "dropped on the buttons, it is in a free gap ($($r.L)-$($r.R))"
-    Check ($r.L -eq $midDrag.L) 'it stays exactly where it was let go'
+    $nearest = ($btns + @(Widgets) | ForEach-Object { $_[1] - $_[0] } | Measure-Object -Sum).Sum + $w
+    Check ([Math]::Abs($r.L - $midDrag.L) -le $nearest) "it is close to where it was let go ($($r.L - $midDrag.L) px)"
 
-    # Slowly from one end of the taskbar to the other: at no step on a button or another program's widget.
+    # From one end of the taskbar to the other: at every step exactly under the pointer, whatever is there.
     $r = StripRect; $x, $y = Middle
     MoveTo $x $y; Start-Sleep -Milliseconds 150; Press
     $grab = $x - $r.L
-    MoveTo ($x - 20) $y; Start-Sleep -Milliseconds 1500  # the buttons are read when the drag starts
-    $covered = 0; $steps = 0; $spots = @{}
+    $off_ = 0; $steps = 0
     for ($to = $grab + 10; $to -lt $home_.L + $grab - 20; $to += 25) {
-      MoveTo $to $y; $s = StripRect; $steps++; $spots[$s.L] = 1
-      if ((Over $btns $s) -or (Over (Widgets) $s)) { $covered++ }
+      MoveTo $to $y; $s = StripRect; $steps++
+      if ([Math]::Abs($s.L - ($to - $grab)) -gt 1) { $off_++ }
     }
+    Check ($off_ -eq 0) "dragged along the whole taskbar, it stays under the pointer ($off_ of $steps steps off)"
+    MoveTo ($mid - [int]($w / 2) + $grab) $y
     Release
-    Check ($covered -eq 0) "dragged along the whole taskbar, it covers nothing on the way ($covered of $steps steps, $($spots.Count) places, $(@(Widgets).Count) other widgets)"
+    $s = StripRect
+    Check ((Over (Buttons) $s) -eq 0 -and (Over (Widgets) $s) -eq 0) "let go over the buttons, it rests clear of them and of $(@(Widgets).Count) other widgets"
   } else {
     Check $false 'the taskbar buttons could be read'
   }
@@ -187,7 +189,7 @@ try {
   $moved = StripRect
   [Drag]::mouse_event(8, 0, 0, 0, [IntPtr]::Zero); [Drag]::mouse_event(16, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 300
   Check ((Panel) -eq [IntPtr]::Zero) 'a right-click during a drag does nothing'
-  [Drag]::keybd_event(0x1B, 0, 0, [IntPtr]::Zero); [Drag]::keybd_event(0x1B, 0, 2, [IntPtr]::Zero); Start-Sleep -Milliseconds 300
+  [Drag]::keybd_event(0x1B, 0, 0, [IntPtr]::Zero); [Drag]::keybd_event(0x1B, 0, 2, [IntPtr]::Zero); Start-Sleep -Milliseconds 500
   Check ($moved.L -ne $before.L -and (StripRect).L -eq $before.L) 'Esc puts it back where the drag started'
   MoveTo ($x + $dir * 170) $y
   Release
