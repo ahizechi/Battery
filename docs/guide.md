@@ -133,9 +133,11 @@ The installer never restarts Windows automatically.
 
 **Why updates are safe to install:** the signing key never goes to GitHub. The maintainer signs
 each release's checksum list on their own PC (see [docs/releasing.md](releasing.md)), so
-even someone who took over the GitHub account or its build workflow could not publish an update
-the app would install. A release without a valid signature is shown in the menu but can only be
-downloaded by hand. The signature does not replace Windows' own SmartScreen or UAC prompts.
+someone who took over the GitHub account could not publish an update the app would install
+without that signature. The signature shows that the maintainer released exactly these files. It
+does not show that GitHub built them cleanly: a tampered build that the maintainer signed would
+be accepted. A release without a valid signature is shown in the menu but can only be downloaded
+by hand. The signature does not replace Windows' own SmartScreen or UAC prompts.
 
 Install the first release containing this feature manually once. Development/test builds disable
 official update checks so local changes cannot be replaced accidentally. Updates for Linux and

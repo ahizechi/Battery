@@ -45,9 +45,16 @@ jobs:
         shell: powershell
         run: ./scripts/test-release-password.ps1
 
+      - name: Test the release scripts against a fake GitHub
+        shell: powershell
+        run: |
+          ./scripts/tests/release-github.test.ps1
+          ./scripts/tests/release.test.ps1
+
+      # Pinned, so a new release of the installer builder is a deliberate change.
       - name: Install Inno Setup
         shell: pwsh
-        run: choco install innosetup --no-progress -y
+        run: choco install innosetup --version=6.7.1 --no-progress -y
 
       - name: Build installer and portable zip
         shell: pwsh
