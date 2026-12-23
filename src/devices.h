@@ -20,6 +20,8 @@ struct DeviceStatus {
     bool connected  = true;    // false: receiver present, device switched off (hidden)
     int  millivolts = 0;       // battery voltage when reported (0 = unknown)
     int  graceSec   = 0;       // keep showing the last value this long if the device stops answering
+    bool silent     = false;   // receiver present but the device gave no answer: the last value counts for
+                               // graceSec, then it is off (set with connected = false)
     unsigned short vid = 0;    // USB / Bluetooth HID vendor id when known (picks the brand color)
     unsigned short pid = 0;    // HID product id of the collection the driver read (0 = not a HID device)
 };
@@ -48,8 +50,11 @@ struct PollOptions {
                                  // Galaxy Buds, Nothing Ear, GameSir over BLE, and every Bluetooth HID device
     bool xinput = true;          // Xbox / XInput controllers
     std::vector<std::pair<unsigned short, unsigned short>> skip;  // VID:PID never opened (hidden devices)
+    unsigned nextPollMs = ~0u;   // when the next poll comes anyway; ~0u: there is none
+    bool early = false;          // this is the poll that `againMs` asked for
 };
-std::vector<DeviceStatus> PollDevices(const PollOptions& options);
+// `againMs` (optional) receives how soon to poll again for a level that is on its way; 0 when there is none.
+std::vector<DeviceStatus> PollDevices(const PollOptions& options, unsigned* againMs = nullptr);
 
 // Prints every HID collection (for adding support for new devices).
 std::wstring DumpHidCollections();

@@ -179,10 +179,14 @@ void PollLogitechCenturion(PollContext& ctx) {
         s.kind = DeviceKind::Headset;
         s.via = L"2.4 GHz receiver";
         s.graceSec = 60;
-        bool read = false;
-        for (const HidColl* c : colls)
-            if (Read(*c, m, s) == Err::None) { read = true; break; }
-        if (!read) { s.connected = false; s.percent = -1; }
+        bool read = false, answered = false;  // answered: with a level, or that the headset is off
+        for (const HidColl* c : colls) {
+            Err e = Read(*c, m, s);
+            read = e == Err::None;
+            answered |= e != Err::Failed;
+            if (read) break;
+        }
+        if (!read) { s.connected = false; s.percent = -1; s.silent = !answered; }
         ctx.Add(s, kVid, m.pid);
     }
 }

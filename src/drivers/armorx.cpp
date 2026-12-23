@@ -20,6 +20,7 @@
 namespace {
 
 std::atomic<UINT64> g_address{ 0 };
+std::atomic<ULONGLONG> g_heardAt{ 0 };  // last advert or level read from it
 
 struct State {
     std::mutex m;
@@ -57,7 +58,9 @@ DWORD WINAPI ReadThread(LPVOID) {
         bool charging = false;
         g_state.percent = g_state.trend.Add(raw, charging);
         g_state.charging = charging;
-        g_state.lastOk = GetTickCount64();
+        g_state.lastOk = g_heardAt = GetTickCount64();
+    } else if (GetTickCount64() - g_state.lastOk >= kStaleMs) {
+        g_state.lastOk = 0;  // off: its old level must not come back while the next read runs
     }
     g_state.running = false;
     return 0;
@@ -66,27 +69,33 @@ DWORD WINAPI ReadThread(LPVOID) {
 }  // namespace
 
 void ArmorXOnAdvert(UINT64 addr) {
-    if (addr) g_address = addr;
+    if (!addr) return;
+    g_heardAt = GetTickCount64();
+    g_address = addr;
 }
 
 void PollArmorX(PollContext& ctx) {
-    if (!DonglePresent()) return;  // no Bluetooth scan for everyone else
+    if (!DonglePresent()) {  // no Bluetooth scan for everyone else
+        g_address = 0;       // what is plugged in next may be a real Xbox pad
+        return;
+    }
     BleWantActiveScan();
     EnsureBleWatcher();
+    if (GetTickCount64() - g_heardAt >= kStaleMs) g_address = 0;
     if (!g_address) return;
-    // The dongle's "Full" is never real. 0B12 is also a real Xbox Series pad, so it is only hidden once
-    // an Armor X has been heard.
+    // The dongle's "Full" is never real. 0B12 is also a real Xbox Series pad, so it is only hidden while
+    // an Armor X is about.
     ctx.Claim(0x045E, 0x0B12);
     std::lock_guard<std::mutex> lock(g_state.m);
     ULONGLONG now = GetTickCount64();
-    if (!g_state.running && (!g_state.lastAttempt || now - g_state.lastAttempt >= kEveryMs)) {
+    if (!ctx.early && !g_state.running && (!g_state.lastAttempt || now - g_state.lastAttempt >= kEveryMs)) {
         g_state.lastAttempt = now;
         if (HANDLE t = CreateThread(nullptr, 0, ReadThread, nullptr, 0, nullptr)) {
             g_state.running = true;
             CloseHandle(t);
         }
     }
-    if (!g_state.lastOk || now - g_state.lastOk >= kStaleMs) return;
+    if (!ctx.LevelCounts(g_state.lastOk, g_state.running ? g_state.lastAttempt : 0, kStaleMs)) return;
     DeviceStatus s;
     s.key = L"armorx";  // one entry even if the controller's address changes
     s.name = L"Armor X Pro";

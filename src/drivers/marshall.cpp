@@ -23,7 +23,7 @@
 // 50% and 40%) and nRF Connect, then tested from Windows on a real EMBERTON II (firmware 14.0.35).
 //
 // Connecting takes seconds (or fails while the speaker is out of range), so the query runs on its own
-// thread at most every two minutes and the poll reports the cached result, like gamesir_ble.cpp.
+// thread at most every two minutes and the poll reports the last result, like gamesir_ble.cpp.
 #include <winsock2.h>
 #include <ws2bth.h>
 
@@ -194,6 +194,7 @@ struct Entry {
     ULONGLONG lastAttempt = 0;
     ULONGLONG lastOk = 0;
     int percent = -1;
+    bool asking = false;  // handed to the query thread, no answer yet
 };
 
 struct State {
@@ -452,11 +453,14 @@ DWORD WINAPI QueryThread(LPVOID) {
         FastPairStream::Info info;
         if (StartWinsock() && ReadStreamInfo(s.addr, info) && KnownModel(info.modelId)) level = ReadBatteryLevel(info.leAddress);
         std::lock_guard<std::mutex> lock(g_state.m);
+        Entry& e = g_state.entries[s.addr];
         if (level >= 0) {
-            Entry& e = g_state.entries[s.addr];
             e.percent = level;
             e.lastOk = GetTickCount64();
+        } else if (GetTickCount64() - e.lastOk >= kStaleMs) {
+            e.lastOk = 0;  // off: its old level must not come back while the next query runs
         }
+        e.asking = false;
     }
     if (SUCCEEDED(init)) RoUninitialize();
     std::lock_guard<std::mutex> lock(g_state.m);
@@ -474,46 +478,32 @@ void PollMarshall(PollContext& ctx) {
     std::vector<Speaker> speakers = FindConnectedSpeakers();
     if (speakers.empty()) return;
 
-    HANDLE first = nullptr;  // the very first read is waited for (app start, --list)
-    {
+    std::lock_guard<std::mutex> lock(g_state.m);
+    if (!ctx.early && !g_state.running) {
         ULONGLONG now = GetTickCount64();
-        std::lock_guard<std::mutex> lock(g_state.m);
-        if (!g_state.running) {
-            std::vector<Speaker> due;
-            bool isFirst = false;
-            for (const Speaker& s : speakers) {
-                Entry& e = g_state.entries[s.addr];
-                ULONGLONG wait = e.lastOk && e.lastOk >= e.lastAttempt ? kQueryEveryMs : kRetryMs;
-                if (e.lastAttempt && now - e.lastAttempt < wait) continue;
-                isFirst |= !e.lastAttempt;
-                e.lastAttempt = now;
-                due.push_back(s);
-            }
-            if (!due.empty()) {
-                // On this (poll) thread: EnsureBleWatcher is not thread-safe, and PollBluetooth calls it here too.
-                EnsureBleWatcher();
-                g_state.pending = due;
-                if (HANDLE t = CreateThread(nullptr, 0, QueryThread, nullptr, 0, nullptr)) {
-                    g_state.running = true;
-                    if (isFirst) first = t;
-                    else CloseHandle(t);
-                }
+        std::vector<Speaker> due;
+        for (const Speaker& s : speakers) {
+            Entry& e = g_state.entries[s.addr];
+            ULONGLONG wait = e.lastOk && e.lastOk >= e.lastAttempt ? kQueryEveryMs : kRetryMs;
+            if (e.lastAttempt && now - e.lastAttempt < wait) continue;
+            e.lastAttempt = now;
+            due.push_back(s);
+        }
+        if (!due.empty()) {
+            // On this (poll) thread: EnsureBleWatcher is not thread-safe, and PollBluetooth calls it here too.
+            EnsureBleWatcher();
+            g_state.pending = due;
+            if (HANDLE t = CreateThread(nullptr, 0, QueryThread, nullptr, 0, nullptr)) {
+                g_state.running = true;
+                for (const Speaker& s : due) g_state.entries[s.addr].asking = true;
+                CloseHandle(t);
             }
         }
     }
-    if (first) {
-        // One absolute 4 s deadline, once per speaker, so the first refresh (and --list) can show the
-        // level when the speaker answers quickly. Later polls never wait; a slower read finishes on its
-        // thread and shows on the next refresh.
-        WaitForSingleObject(first, 4000);
-        CloseHandle(first);
-    }
 
-    std::lock_guard<std::mutex> lock(g_state.m);
-    ULONGLONG now = GetTickCount64();
     for (const Speaker& sp : speakers) {
         const Entry& e = g_state.entries[sp.addr];
-        if (!e.lastOk || now - e.lastOk >= kStaleMs) continue;
+        if (!ctx.LevelCounts(e.lastOk, e.asking ? e.lastAttempt : 0, kStaleMs)) continue;
         DeviceStatus s;
         s.key = L"marshall:" + sp.addrText;
         s.name = sp.name;

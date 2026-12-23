@@ -18,8 +18,7 @@ If the problem also affects BatteryHub, note that in the private report so it ca
 ## What the app does and does not do
 
 - The automatic update check contacts GitHub for this repository. Updates require a `SHA256SUMS.txt`
-  signed by this fork’s release key, whose public half is in `src/update_public_key.h`. The device
-  support window can also submit a user-reviewed report to the original developer’s service when
-  the user selects **Send**. See the [guide](docs/guide.md#command-line).
+  signed by this fork’s release key, whose public half is in `src/update_public_key.h`. See the
+  [guide](docs/guide.md).
 - Devices: drivers send read-only queries. The app never writes settings, lighting or firmware.
 - No administrator rights, no service, no driver.

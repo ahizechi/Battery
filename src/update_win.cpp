@@ -253,10 +253,13 @@ void Tick(HWND owner) {
     if (operation == Operation::Installing) {
         DWORD status = WaitForSingleObject(applyProcess, 0);
         if (status != WAIT_TIMEOUT) {
+            DWORD code = 0;
+            GetExitCodeProcess(applyProcess, &code);
             CloseHandle(applyProcess);
             applyProcess = nullptr;
             operation = Operation::Idle;
             if (status == WAIT_FAILED) lastError = L"Could not monitor the update installer.";
+            else if (code > 1) ShowMessage(owner, L"Could not start the update helper. Your current version was kept.");
         }
         return;
     }

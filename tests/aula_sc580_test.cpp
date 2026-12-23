@@ -134,6 +134,18 @@ int main() {
     if (s) CHECK(s->asleep && s->connected && s->percent == -1 && !s->charging);
     CHECK(ctx.IsClaimed(0x089D, 0x062F));
 
+    current = "a good reply without a linked mouse, or an empty one, is asleep too: never a level";
+    for (bool empty : { false, true }) {
+        ctx = Context({ false });
+        auto unlinked = kAwake;
+        unlinked[14] = 0x00;
+        replies = { empty ? Reply({ 0x30 }) : WithChecksum(unlinked) };
+        PollAula(ctx);
+        s = Only(ctx);
+        CHECK(s != nullptr);
+        if (s) CHECK(s->asleep && s->percent == -1 && !s->charging);
+    }
+
     current = "charging on the cable: the fixed 100 is not shown";
     ctx = Context({ true });
     replies = { kCharging };

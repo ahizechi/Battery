@@ -14,15 +14,17 @@ const wchar_t* SteamControllerTransport(USHORT pid) {
     }
 }
 
-bool ReadSteamBattery(HidDev& dev, bool legacy, bool puck, DeviceStatus& status) {
+bool ReadSteamBattery(HidDev& dev, bool legacy, DeviceStatus& status) {
     std::vector<BYTE> report;
-    // The puck exposes four slots even when fewer controllers are connected.
-    bool receivedInput = false;
-    const ULONGLONG deadline = GetTickCount64() + 5000;
+    // A 2026 controller that is on sends input all the time, so silence means an empty slot (the puck has
+    // four) or a controller that is off. The 2015 receiver may stay quiet before its battery message, which
+    // comes while the controller is idle.
+    bool receivedInput = legacy;
+    const ULONGLONG deadline = GetTickCount64() + 4000;
     while (GetTickCount64() < deadline) {
         // Windows pads numbered input reports to the collection's maximum size.
-        const int size = dev.Read(report, puck && !receivedInput ? 250 : 100);
-        if (size < 0 && puck && !receivedInput) return false;
+        const int size = dev.Read(report, receivedInput ? 100 : 250);
+        if (size < 0 && !receivedInput) return false;
         if (size > 0) receivedInput = true;
         if (size < 15) continue;
         if (legacy) {
@@ -54,11 +56,9 @@ void PollSteamController(PollContext& ctx) {
         if (!dev.Open(c)) continue;
         DeviceStatus status;
         const bool legacy = c.pid == 0x1142;
-        if (!ReadSteamBattery(dev, legacy, puck, status)) continue;
+        if (!ReadSteamBattery(dev, legacy, status)) continue;
 
-        UINT hash = 2166136261u;
-        for (wchar_t ch : c.path) { hash ^= ch; hash *= 16777619u; }
-        status.key = L"steam:" + Hex4(c.pid) + L":" + std::to_wstring(hash);
+        status.key = ctx.StableKey(L"steam:" + Hex4(c.pid));
         status.name = HidProduct(c);
         if (legacy || puck || c.pid == 0x1305 || status.name.empty())
             status.name = L"Steam Controller";

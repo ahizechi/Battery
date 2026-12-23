@@ -23,7 +23,6 @@
 // productId 4472 (0x1178), usagePage 0xFF10 usage 1, "ATK 8K Nano Dongle", and reads battery and link state
 // with GetConfigData (0x82) sent as feature report 0, the reply matched on its first byte.
 #include "drivers.h"
-#include "family_readers.h"
 
 namespace {
 
@@ -144,25 +143,6 @@ void PollNano8k(PollContext& ctx) {
 }
 
 }  // namespace
-
-int BitmouseQuery(HidDev& device, BYTE command) { return Query(device, command); }
-
-// ATK Holtek 8K dongle (373B:1178) for the auto-detect pass: GetConfigData (0x82) as feature report 0,
-// battery and link state in the input reply (see the file header). True when the receiver answered, also
-// with no mouse paired or awake behind it; `asleep` then tells the caller to keep the last value.
-bool HoltekQueryBattery(HidDev& device, DeviceStatus& status) {
-    std::vector<BYTE> reply;
-    if (!QueryNano8kConfig(device, reply)) return false;
-    if (reply[9] == 0) {
-        status.asleep = true;
-        return true;
-    }
-    const int level = reply[8] & 0x7F;
-    if (level < 1 || level > 100) return false;
-    status.percent = level;
-    status.charging = (reply[8] & 0x80) != 0;
-    return true;
-}
 
 void PollAtkBitmouse(PollContext& ctx) {
     PollZero(ctx);

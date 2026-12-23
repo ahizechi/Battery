@@ -3,6 +3,7 @@
 The app updates itself from GitHub releases, but it only installs a setup whose SHA-256 is listed in
 a `SHA256SUMS.txt` signed with the release key. That key lives on the maintainer's PC, never on
 GitHub: a hacked account, token or workflow can publish files, but not a signature the app accepts.
+The signature covers whatever files GitHub built. It does not prove that the build was clean.
 
 ## Once: create the release key
 
@@ -30,8 +31,9 @@ powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Version 1.2.3 [-No
    (`release-key.wbk.dpapi`), otherwise it asks for it. It never saves the password.
 2. It tags `main` and pushes the tag. CI builds, tests and uploads the setup, the portable zip and
    `SHA256SUMS.txt` to a **draft** release (about 10 minutes). The app never sees drafts.
-3. It downloads the draft, checks every file against `SHA256SUMS.txt`, signs the list, checks the
-   signature against the key in `src\update_public_key.h` and uploads `SHA256SUMS.txt.sig` (and,
+3. It downloads the draft, checks every file against `SHA256SUMS.txt`, stops if the draft holds a
+   file the list does not name, signs the list, checks the signature against the keys in
+   `src\update_public_key.h` and uploads `SHA256SUMS.txt.sig` (and,
    with `-NotesFile`, the notes).
 4. It checks the draft holds exactly those files, that no newer release came out meanwhile, then
    publishes it and reads it back the way the app does, without signing in.
@@ -66,8 +68,11 @@ The same steps, if the script cannot be used:
    It shows the list, asks you to confirm and writes `SHA256SUMS.txt.sig`.
 3. Upload `SHA256SUMS.txt.sig` to the draft, then publish it.
 
-Only sign a list for a release you built yourself. The signature says "these exact files are the
-release", so signing is the step where a malicious upload would be caught.
+Only sign the list of a release you started yourself, from a tag you pushed. The signature says
+"these exact files are the release". The checksum list comes from the same build as the files, so
+neither signing nor the checksum check would notice a build that was tampered with on GitHub. If
+you suspect one, build the tag on your own PC and do not sign GitHub's files.
+
 ## Changing the key
 
 Run `new-release-key.ps1` with a new `-KeyFile`: it adds the new public key next to the old one in

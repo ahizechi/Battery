@@ -5,7 +5,7 @@ Everything beyond the [README](../README.md): display options, alerts, installin
 ## Display
 
 **On the taskbar (default):** `🎧 30%  🖱 93%` next to the notification area, with the app's own line icons.
-- **Position:** drag the strip to move it along the taskbar. It remembers the place, keeps clear of the Start and app buttons and of other programs' taskbar widgets (moving to the nearest free gap as apps open and close), and goes back beside the notification area when dragged there. The place is stored as `TaskbarOffset` (DIPs left of the usual spot) under `HKCU\Software\WirelessBattery`.
+- **Position:** drag the strip to move it along the taskbar. It remembers the place, keeps clear of the Start and app buttons and of other programs' taskbar widgets (let go on top of one, it glides into the nearest free gap, and it moves to one as apps open and close), and goes back beside the notification area when dragged there. Esc during a drag puts it back where it was. The place is stored as `TaskbarOffset` (DIPs left of the usual spot) under `HKCU\Software\WirelessBattery`.
 - **Level bar:** a thin bar with round ends sits under each battery device's icon and percentage, filled to the level, in the taskbar's text colour. Every bar has the same width, so levels compare at a glance and the strip keeps its width as they change. It turns green while the device charges and when it is full on power, and red when the battery is low (15% or less); the number itself stays in the text colour (this fork's replacement for BatteryHub's ⚡ and ✓). *Charging* in Settings turns the green, and the tray icon's blue charging bar, off; the hover tooltip still says "charging".
 - **Asleep:** dimmed text means the device is asleep and the last known value is shown.
 - **Disconnected (optional):** turn on *Show disconnected* to display a dimmed `×` for devices whose driver explicitly reports an offline wireless link. This does not infer disconnection from a missed battery poll; the default remains to hide offline devices.
@@ -22,14 +22,14 @@ Everything beyond the [README](../README.md): display options, alerts, installin
   `src/brands.cpp`. Turn it off with *Brand colors* in Settings.
 - **Hardware readings (this fork, off by default):** after the batteries, for example
   `CPU 12%  CPU 51W  GPU 4%  GPU 44°  GPU PWR 13%  VRAM 6%  RAM 61%  DISK 2%  SSD 38°  NET↓ 1.2M  NET↑ 80K`.
-  *Hardware* in Settings switches each one on; *Refresh* picks 1, 2 or 5 seconds (5 by
+  *Hardware* in Settings switches each one on; *Check every* picks 1, 2 or 5 seconds (5 by
   default, the cheapest). Nothing is sampled while the display is off. The tooltip lists them by name. A temperature turns orange, then red, from 80 / 90 °C for the GPU and 65 / 75 °C
   for the SSD.
   - *CPU power* is the processor package's draw in watts, from its own energy meter (Windows' Energy Metering
     Interface; recent Intel and AMD processors).
   - *GPU power* is the graphics card's draw as a share of its power limit, as its driver reports it (13% of a
     250 W limit is about 32 W). Watts would need NVIDIA's `nvml.dll`, which adds about 20 MB and never unloads.
-  - *SSD temperature* is the Windows drive's own sensor, read every 10 seconds whatever *Refresh every* says:
+  - *SSD temperature* is the Windows drive's own sensor, read every 10 seconds whatever *Check every* says:
     the query briefly holds up the app, and a drive's temperature changes slowly.
   - *Disk activity* is the busiest disk's active time, like Task Manager's.
   - *Network download / upload speed* add up the real network adapters (Ethernet, Wi-Fi), in decimal bytes
@@ -133,9 +133,11 @@ The installer never restarts Windows automatically.
 
 **Why updates are safe to install:** the signing key never goes to GitHub. The maintainer signs
 each release's checksum list on their own PC (see [docs/releasing.md](releasing.md)), so
-even someone who took over the GitHub account or its build workflow could not publish an update
-the app would install. A release without a valid signature is shown in the menu but can only be
-downloaded by hand. The signature does not replace Windows' own SmartScreen or UAC prompts.
+someone who took over the GitHub account could not publish an update the app would install
+without that signature. The signature shows that the maintainer released exactly these files. It
+does not show that GitHub built them cleanly: a tampered build that the maintainer signed would
+be accepted. A release without a valid signature is shown in the menu but can only be downloaded
+by hand. The signature does not replace Windows' own SmartScreen or UAC prompts.
 
 Install the first release containing this feature manually once. Development/test builds disable
 official update checks so local changes cannot be replaced accidentally. Updates for Linux and

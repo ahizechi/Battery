@@ -12,6 +12,7 @@
 #include <cwchar>
 #include <cwctype>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -67,9 +68,9 @@ bool g_hideLastKnown = false;  // hide (last known) / asleep devices from taskba
 bool g_showDisconnectedDevices = false;  // opt-in, explicit driver-reported offline devices only
 std::wstring g_widgetMonitor = L"all";  // which taskbars show the widget: "all", "main" or one monitor id
 bool g_widgetBackground = false;  // draw a plate behind the taskbar text (transparent taskbar themes)
-bool g_stacked = false;      // icon above the percentage (menu option)
+bool g_stacked = false;      // icon above the percentage (setting)
 bool g_brandColors = false;  // off by default; known brands get their color (Razer green, Logitech blue, ...)
-bool g_showCharging = true;  // green level bar on the taskbar and the blue tray bar while charging (menu option)
+bool g_showCharging = true;  // green level bar on the taskbar and the blue tray bar while charging (setting)
 unsigned g_hardwareMask = 0;  // hardware readings after the batteries (taskbar widget only); off by default
 UINT g_hardwareSeconds = HARDWARE_DEFAULT_SECONDS;
 bool g_displayOn = true;  // hardware readings pause while the display is off (Windows tells us)
@@ -153,24 +154,37 @@ std::wstring ExePath() {
     return p;
 }
 
-// Devices the user chose to hide (by key), stored as a REG_MULTI_SZ.
+// A saved list of strings (REG_MULTI_SZ); empty when it is missing or oversized.
+std::vector<std::wstring> LoadList(const wchar_t* name) {
+    std::vector<std::wstring> list;
+    DWORD size = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, name, RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS ||
+        !size || size > 128 * 1024) return list;
+    std::vector<wchar_t> buf(size / sizeof(wchar_t) + 2, 0);
+    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, name, RRF_RT_REG_MULTI_SZ, nullptr, buf.data(), &size) != ERROR_SUCCESS)
+        return list;
+    for (const wchar_t* p = buf.data(); *p; p += wcslen(p) + 1) list.push_back(p);
+    return list;
+}
+
+template <class List>
+void SaveList(const wchar_t* name, const List& list) {
+    std::wstring multi;
+    for (const std::wstring& item : list) { multi += item; multi.push_back(L'\0'); }
+    multi.push_back(L'\0');
+    if (multi.size() == 1) multi.push_back(L'\0');
+    RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, name, REG_MULTI_SZ, multi.data(), (DWORD)(multi.size() * sizeof(wchar_t)));
+}
+
+// Devices the user chose to hide (by key).
 std::set<std::wstring> g_hidden;
 
 void LoadHidden() {
-    DWORD size = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"HiddenDevices", RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS || !size)
-        return;
-    std::vector<wchar_t> buf(size / sizeof(wchar_t) + 1, 0);
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"HiddenDevices", RRF_RT_REG_MULTI_SZ, nullptr, buf.data(), &size) != ERROR_SUCCESS)
-        return;
-    for (const wchar_t* p = buf.data(); *p; p += wcslen(p) + 1) g_hidden.insert(p);
+    for (const std::wstring& key : LoadList(L"HiddenDevices")) g_hidden.insert(key);
 }
 
 void SaveHidden() {
-    std::wstring multi;
-    for (const auto& k : g_hidden) { multi += k; multi.push_back(L'\0'); }
-    multi.push_back(L'\0');
-    RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"HiddenDevices", REG_MULTI_SZ, multi.data(), (DWORD)(multi.size() * sizeof(wchar_t)));
+    SaveList(L"HiddenDevices", g_hidden);
 }
 
 bool IsHidden(const std::wstring& key) { return g_hidden.count(key) != 0; }
@@ -187,14 +201,7 @@ std::map<std::wstring, PausedDevice> g_paused;
 std::set<std::wstring> g_skipped;  // keys of hidden devices the poll skips right now
 
 void LoadPaused() {
-    DWORD size = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"PausedDevices", RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS || !size)
-        return;
-    std::vector<wchar_t> buf(size / sizeof(wchar_t) + 1, 0);
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"PausedDevices", RRF_RT_REG_MULTI_SZ, nullptr, buf.data(), &size) != ERROR_SUCCESS)
-        return;
-    for (const wchar_t* p = buf.data(); *p; p += wcslen(p) + 1) {
-        std::wstring line = p;
+    for (const std::wstring& line : LoadList(L"PausedDevices")) {
         size_t t1 = line.find(L'\t'), t2 = t1 == std::wstring::npos ? t1 : line.find(L'\t', t1 + 1);
         if (t2 == std::wstring::npos || t1 == 0) continue;
         PausedDevice d;
@@ -209,15 +216,13 @@ void LoadPaused() {
 }
 
 void SavePaused() {
-    std::wstring multi;
+    std::vector<std::wstring> list;
     for (const auto& [key, d] : g_paused) {
         wchar_t ids[16];
         swprintf(ids, 16, L"%04X:%04X", d.vid, d.pid);
-        multi += key + L"\t" + ids + L"\t" + d.name;
-        multi.push_back(L'\0');
+        list.push_back(key + L"\t" + ids + L"\t" + d.name);
     }
-    multi.push_back(L'\0');
-    RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"PausedDevices", REG_MULTI_SZ, multi.data(), (DWORD)(multi.size() * sizeof(wchar_t)));
+    SaveList(L"PausedDevices", list);
 }
 
 // Sources in Settings: a source that is off is never touched (see PollOptions).
@@ -225,26 +230,15 @@ bool g_readBluetooth = true, g_readXInput = true;
 SRWLOCK g_optionsLock = SRWLOCK_INIT;
 PollOptions g_pollOptions;  // guarded by g_optionsLock; copied by the worker before every poll
 
-// The user's left-to-right order (device keys), stored as a REG_MULTI_SZ. Devices not in it follow
+// The user's left-to-right order (device keys). Devices not in it follow
 // in the default order (by type, then name).
 std::vector<std::wstring> g_order;
 
-void LoadOrder() {
-    DWORD size = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"DeviceOrder", RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS || !size)
-        return;
-    std::vector<wchar_t> buf(size / sizeof(wchar_t) + 1, 0);
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"DeviceOrder", RRF_RT_REG_MULTI_SZ, nullptr, buf.data(), &size) != ERROR_SUCCESS)
-        return;
-    for (const wchar_t* p = buf.data(); *p; p += wcslen(p) + 1) g_order.push_back(p);
-}
+void LoadOrder() { g_order = LoadList(L"DeviceOrder"); }
 
 void SaveOrder() {
     if (g_order.size() > 64) g_order.resize(64);  // forget long-gone devices
-    std::wstring multi;
-    for (const auto& k : g_order) { multi += k; multi.push_back(L'\0'); }
-    multi.push_back(L'\0');
-    RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"DeviceOrder", REG_MULTI_SZ, multi.data(), (DWORD)(multi.size() * sizeof(wchar_t)));
+    SaveList(L"DeviceOrder", g_order);
 }
 
 bool IsEntryHidden(const TrayEntry& e) {
@@ -273,45 +267,26 @@ void SaveBoolSetting(const wchar_t* name, bool on) {
     RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, name, REG_DWORD, &v, sizeof(v));
 }
 
-// A REG_MULTI_SZ with one "device-key<TAB>threshold" entry per override.
+// Saved as one "device-key<TAB>threshold" entry per override.
 // Threshold -1 disables alerts; a missing key uses the default 15%.
 std::map<std::wstring, int> g_alertOverrides;
 
 void LoadAlertThresholds() {
-    DWORD size = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"AlertThresholds", RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS ||
-        size < 2 * sizeof(wchar_t) || size > 128 * 1024) return;
-    std::vector<wchar_t> buf(size / sizeof(wchar_t) + 2, 0);
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"AlertThresholds", RRF_RT_REG_MULTI_SZ, nullptr, buf.data(), &size) != ERROR_SUCCESS)
-        return;
-    size_t limit = size / sizeof(wchar_t);
-    for (size_t i = 0; i < limit && buf[i];) {
-        size_t end = i;
-        while (end < limit && buf[end]) ++end;
-        if (end == limit) break;
-        std::wstring item(buf.data() + i, end - i);
+    for (const std::wstring& item : LoadList(L"AlertThresholds")) {
         size_t sep = item.rfind(L'\t');
-        if (sep != std::wstring::npos && sep != 0) {
-            std::wstring value = item.substr(sep + 1);
-            wchar_t* tail = nullptr;
-            long n = std::wcstol(value.c_str(), &tail, 10);
-            if (tail != value.c_str() && *tail == 0 && n >= -1 && n <= 40 && alerts::ValidOverride((int)n))
-                g_alertOverrides[item.substr(0, sep)] = (int)n;
-        }
-        i = end + 1;
+        if (sep == std::wstring::npos || sep == 0) continue;
+        std::wstring value = item.substr(sep + 1);
+        wchar_t* tail = nullptr;
+        long n = std::wcstol(value.c_str(), &tail, 10);
+        if (tail != value.c_str() && *tail == 0 && n >= -1 && n <= 40 && alerts::ValidOverride((int)n))
+            g_alertOverrides[item.substr(0, sep)] = (int)n;
     }
 }
 
 void SaveAlertThresholds() {
-    std::wstring multi;
-    for (const auto& [key, threshold] : g_alertOverrides) {
-        multi += key + L"\t" + std::to_wstring(threshold);
-        multi.push_back(L'\0');
-    }
-    multi.push_back(L'\0');
-    if (multi.size() == 1) multi.push_back(L'\0');
-    RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"AlertThresholds", REG_MULTI_SZ,
-                    multi.data(), (DWORD)(multi.size() * sizeof(wchar_t)));
+    std::vector<std::wstring> list;
+    for (const auto& [key, threshold] : g_alertOverrides) list.push_back(key + L"\t" + std::to_wstring(threshold));
+    SaveList(L"AlertThresholds", list);
 }
 
 bool LoadWidgetMode() { return LoadBoolSetting(L"TaskbarWidget", true); }
@@ -793,7 +768,15 @@ void UpdatePollOptions() {
     ReleaseSRWLockExclusive(&g_optionsLock);
 }
 
-void OnResults(std::vector<DeviceStatus>& results) {
+// A device that stopped answering keeps its last value for a while (at least two poll intervals): a sleeping
+// one looks the same as one that is off.
+bool InGrace(const TrayEntry& e) {
+    return e.st.graceSec > 0 && e.st.connected &&
+           GetTickCount64() - e.lastSeen < std::max<ULONGLONG>((ULONGLONG)e.st.graceSec * 1000, 2ULL * g_pollIntervalMs);
+}
+
+// `notRead`: the USB ids that poll skipped, which can differ from what is hidden by now.
+void OnResults(std::vector<DeviceStatus>& results, const std::vector<std::pair<unsigned short, unsigned short>>& notRead) {
     std::map<std::wstring, bool> seen;
     bool pausedChanged = false;
     for (auto& s : results) {
@@ -806,6 +789,7 @@ void OnResults(std::vector<DeviceStatus>& results) {
                 pausedChanged = true;
             }
         }
+        if (const auto it = g_entries.find(s.key); s.silent && it != g_entries.end() && InGrace(it->second)) continue;
         if (s.millivolts > 0 || g_chargeLevels.count(s.key))
             s.percent = charge_level::Next(g_chargeLevels[s.key], s.percent, s.charging, s.full, s.millivolts > 0,
                                            GetTickCount64() / 1000);
@@ -828,18 +812,17 @@ void OnResults(std::vector<DeviceStatus>& results) {
     }
     for (auto it = g_entries.begin(); it != g_entries.end();) {
         auto& e = it->second;
-        // Some receivers drop sleeping devices from the link; keep showing the last value for a while
-        // (at least two poll intervals).
-        bool inGrace = !seen.count(it->first) && e.st.graceSec > 0 && e.st.connected &&
-                       GetTickCount64() - e.lastSeen <
-                           std::max<ULONGLONG>((ULONGLONG)e.st.graceSec * 1000, 2ULL * g_pollIntervalMs);
+        // Some receivers drop sleeping devices from the link, others stay silent about them.
+        bool inGrace = !seen.count(it->first) && InGrace(e);
         if (inGrace) {
             e.st.percent = -1;
             e.st.asleep = true;
             ApplyEntry(e);
         }
         // Skipped (hidden) devices were not read on purpose: keep them so the menu can show them again.
-        if (!seen.count(it->first) && !inGrace && !g_skipped.count(it->first)) {
+        const bool skipped = g_skipped.count(it->first) ||
+                             std::find(notRead.begin(), notRead.end(), std::make_pair(e.st.vid, e.st.pid)) != notRead.end();
+        if (!seen.count(it->first) && !inGrace && !skipped) {
             if (it->second.added) TrayDelete(it->second.uid);
             if (it->second.icon) DestroyIcon(it->second.icon);
             it = g_entries.erase(it);
@@ -936,9 +919,6 @@ void ReAddAll() {
     UpdatePlaceholder();
 }
 
-// Switches the UI language ("" = follow Windows) and redraws everything that shows text.
-void SetLanguage(const std::wstring& code);
-
 void RedrawAll() {
     if (g_alertIconAdded) {  // alert icon shares the placeholder's HICON
         KillTimer(g_hwnd, TIMER_ALERT_ICON);
@@ -954,6 +934,7 @@ void RedrawAll() {
     UpdatePlaceholder();
 }
 
+// Switches the UI language ("" = follow Windows) and redraws everything that shows text.
 void SetLanguage(const std::wstring& code) {
     i18n::SetChoice(code);
     RedrawAll();  // tray tooltips and the placeholder text
@@ -1060,22 +1041,25 @@ std::wstring Capital(std::wstring s) {
 const wchar_t* kDot = L"  ·  ";  // between parts of a status line
 
 std::wstring Join(const std::vector<std::wstring>& parts) {
+    // Right to left, a mark on each side of the dot keeps "2.4 GHz" and "84%" from running into each other.
+    const std::wstring dot = i18n::Rtl() ? L"\u200F" + std::wstring(kDot) + L"\u200F" : kDot;
     std::wstring out;
     for (const auto& p : parts)
-        if (!p.empty()) out += (out.empty() ? L"" : kDot) + p;
+        if (!p.empty()) out += (out.empty() ? L"" : dot) + p;
     return out;
 }
 
-// The panel's status line for a device: how it is connected and what it is doing.
-std::wstring StatusLine(const TrayEntry& e, bool withLevel) {
+// What a device is doing. Its own page also says how it is connected and gives the level in words; in the
+// list the row shows the level, so an ordinary device has no second line.
+std::wstring StatusLine(const TrayEntry& e, bool ownPage) {
     const auto& s = e.st;
     std::vector<std::wstring> parts;
-    if (!s.via.empty()) parts.push_back(T(s.via));
+    if (ownPage && !s.via.empty()) parts.push_back(T(s.via));
     if (g_skipped.count(s.key)) parts.push_back(Capital(T(L"not read while hidden")));
     else if (!s.connected) parts.push_back(Capital(T(L"off / not connected")));
     else {
-        if (withLevel && s.percent >= 0) parts.push_back(s.levelText.empty() ? std::to_wstring(s.percent) + L"%" : T(s.levelText));
-        if (s.percent < 0 && e.lastPct >= 0)
+        if (ownPage && s.percent >= 0) parts.push_back(s.levelText.empty() ? std::to_wstring(s.percent) + L"%" : T(s.levelText));
+        if (s.percent < 0 && e.lastPct >= 0 && (ownPage || !s.asleep))
             parts.push_back(TF(L"{percent}% (last known)", { { L"percent", std::to_wstring(e.lastPct) } }));
         if (s.full || (s.charging && s.percent >= 100)) parts.push_back(Capital(T(L"fully charged")));
         else if (s.charging) parts.push_back(Capital(T(L"charging")));
@@ -1100,7 +1084,7 @@ flyout::Row DeviceRow(const TrayEntry& e) {
     r.value = !live ? (shown >= 0 ? std::to_wstring(shown) + L"%" : L"–")
                     : (s.levelText.empty() ? std::to_wstring(s.percent) + L"%" : T(s.levelText));
     r.dim = !live || IsHidden(s.key) || s.asleep;
-    r.charging = live && s.charging && !s.full;
+    r.charging = live && (s.charging || s.full);
     r.low = live && !r.charging && s.percent <= alerts::LowThreshold(g_alertOverrides, s.key);
     std::wstring key = s.key;
     r.open = [key] { return DevicePage(key); };
@@ -1236,6 +1220,7 @@ flyout::Page DevicePage(const std::wstring& key) {
         flyout::Row after = Action(g_wantWidget ? T(L"Right") : T(L"Down"), [key] { MoveEntry(key, +1); }, canRight);
         before.chip = after.chip = true;
         before.columns = after.columns = 2;
+        if (i18n::Rtl() && g_wantWidget) std::swap(before, after);  // the panel is mirrored: Left stays on the left
         p.rows.push_back(before);
         p.rows.push_back(after);
     }
@@ -1292,7 +1277,7 @@ std::wstring MonitorValue() {
 
 flyout::Page HardwareRatePage() {
     flyout::Page p;
-    p.title = T(L"Refresh");
+    p.title = T(L"Check every");
     for (UINT s : HARDWARE_SECONDS)
         p.rows.push_back(Chip(TF(L"{seconds} s", { { L"seconds", std::to_wstring(s) } }), s == g_hardwareSeconds, [s] { SetHardwareSeconds(s); }, 3));
     return p;
@@ -1306,7 +1291,7 @@ flyout::Page HardwarePage() {
         r.columns = 2;
         p.rows.push_back(std::move(r));
     }
-    p.rows.push_back(Picker(T(L"Refresh"), TF(L"{seconds} s", { { L"seconds", std::to_wstring(g_hardwareSeconds) } }), HardwareRatePage,
+    p.rows.push_back(Picker(T(L"Check every"), TF(L"{seconds} s", { { L"seconds", std::to_wstring(g_hardwareSeconds) } }), HardwareRatePage,
                             g_wantWidget && g_hardwareMask != 0));
     return p;
 }
@@ -1467,20 +1452,41 @@ std::vector<DeviceStatus> DemoDevices() {
     return devices;
 }
 
+// The newest poll's results, until the window takes them. WM_RESULTS only says they are there: any program can
+// send that message, so it carries nothing.
+struct PollResults {
+    std::vector<DeviceStatus> devices;
+    std::vector<std::pair<unsigned short, unsigned short>> notRead;
+};
+SRWLOCK g_resultsLock = SRWLOCK_INIT;
+std::unique_ptr<PollResults> g_results;
+
 DWORD WINAPI Worker(LPVOID) {
     // At sign-in a USB receiver may enumerate before its wireless link is ready.
     constexpr DWORD startupPollDelays[] = { 3000, 7000, 15000 };
     size_t startupPoll = 0;
     HANDLE events[2] = { g_stopEvt, g_refreshEvt };
+    bool early = false;
     for (;;) {
         AcquireSRWLockShared(&g_optionsLock);
         PollOptions options = g_pollOptions;
         ReleaseSRWLockShared(&g_optionsLock);
-        auto* v = new std::vector<DeviceStatus>(g_demo ? DemoDevices() : PollDevices(options));
-        if (!PostMessageW(g_hwnd, WM_RESULTS, 0, (LPARAM)v)) delete v;
         DWORD delay = g_pollIntervalMs;
         if (startupPoll < ARRAYSIZE(startupPollDelays)) delay = startupPollDelays[startupPoll++];
-        if (WaitForMultipleObjects(2, events, FALSE, delay) == WAIT_OBJECT_0) return 0;
+        options.nextPollMs = delay;
+        options.early = early;
+        unsigned againMs = 0;
+        auto results = std::make_unique<PollResults>();
+        results->devices = g_demo ? DemoDevices() : PollDevices(options, &againMs);
+        results->notRead = std::move(options.skip);
+        AcquireSRWLockExclusive(&g_resultsLock);
+        g_results = std::move(results);
+        ReleaseSRWLockExclusive(&g_resultsLock);
+        PostMessageW(g_hwnd, WM_RESULTS, 0, 0);
+        early = againMs && againMs < delay;
+        const DWORD woke = WaitForMultipleObjects(2, events, FALSE, early ? againMs : delay);
+        if (woke == WAIT_OBJECT_0) return 0;
+        if (woke != WAIT_TIMEOUT) early = false;  // a refresh is a poll of its own
     }
 }
 
@@ -1498,9 +1504,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     switch (msg) {
         case WM_RESULTS: {
-            auto* v = reinterpret_cast<std::vector<DeviceStatus>*>(lp);
-            OnResults(*v);
-            delete v;
+            AcquireSRWLockExclusive(&g_resultsLock);
+            auto results = std::move(g_results);
+            ReleaseSRWLockExclusive(&g_resultsLock);
+            if (results) OnResults(results->devices, results->notRead);
             return 0;
         }
         case WM_TRAY:
@@ -1511,7 +1518,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_WIDGET_CLICK:
-            TogglePanel();
+            if (wp) flyout::Close();  // the strip is being dragged
+            else TogglePanel();
             return 0;
         case WM_ENDSESSION:  // sign-out / shutdown / installer restart manager
             if (wp) DestroyWindow(h);
@@ -1574,19 +1582,38 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(h, msg, wp, lp);
 }
 
+std::string Utf8(const std::wstring& s) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0, nullptr, nullptr);
+    std::string u(n, 0);
+    WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), u.data(), n, nullptr, nullptr);
+    return u;
+}
+void WriteUtf8(HANDLE to, const std::string& text) {
+    DWORD written;
+    WriteFile(to, text.data(), (DWORD)text.size(), &written, nullptr);
+}
+// Where --list, --json and --dump print: the redirected output, else the console this was started from, else null.
+HANDLE ConsoleOutput() {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if ((!out || out == INVALID_HANDLE_VALUE) && AttachConsole(ATTACH_PARENT_PROCESS))
+        out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    return out == INVALID_HANDLE_VALUE ? nullptr : out;
+}
+// One poll, and a second one when a level is on its way.
+std::vector<DeviceStatus> PollToPrint() {
+    PollOptions options = SavedSources();
+    unsigned againMs = 0;
+    auto devices = PollDevices(options, &againMs);
+    if (!againMs) return devices;
+    Sleep(std::min(againMs, 6000u));
+    options.early = true;
+    return PollDevices(options);
+}
+
 // `BatteryHub.exe --list` prints what it finds, `--dump` every HID collection.
 int ListToConsole(bool dump) {
-    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (!out || out == INVALID_HANDLE_VALUE) {
-        if (AttachConsole(ATTACH_PARENT_PROCESS)) out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    }
-    auto write = [&](const std::wstring& s) {
-        int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0, nullptr, nullptr);
-        std::string u(n, 0);
-        WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), u.data(), n, nullptr, nullptr);
-        DWORD w;
-        WriteFile(out, u.data(), (DWORD)u.size(), &w, nullptr);
-    };
+    HANDLE out = ConsoleOutput();
+    auto write = [&](const std::wstring& s) { WriteUtf8(out, Utf8(s)); };
     if (dump) {
         // Also saved to a file: PowerShell does not wait for this windowed exe, so console output can end up
         // after the prompt or get lost, and a double-click has no console at all.
@@ -1598,14 +1625,10 @@ int ListToConsole(bool dump) {
         if (f != INVALID_HANDLE_VALUE) {
             std::wstring crlf;
             for (wchar_t ch : text) crlf += ch == L'\n' ? std::wstring(L"\r\n") : std::wstring(1, ch);
-            int n = WideCharToMultiByte(CP_UTF8, 0, crlf.c_str(), (int)crlf.size(), nullptr, 0, nullptr, nullptr);
-            std::string u = "\xEF\xBB\xBF" + std::string(n, 0);  // UTF-8 byte order mark, so Notepad shows it right
-            WideCharToMultiByte(CP_UTF8, 0, crlf.c_str(), (int)crlf.size(), u.data() + 3, n, nullptr, nullptr);
-            DWORD w;
-            WriteFile(f, u.data(), (DWORD)u.size(), &w, nullptr);
+            WriteUtf8(f, "\xEF\xBB\xBF" + Utf8(crlf));  // UTF-8 byte order mark, so Notepad shows it right
             CloseHandle(f);
         }
-        if (out && out != INVALID_HANDLE_VALUE) {
+        if (out) {
             write(text);
             write(std::wstring(L"\nAlso saved to ") + path + L"\n");
         } else {
@@ -1613,7 +1636,7 @@ int ListToConsole(bool dump) {
         }
         return 0;
     }
-    auto list = PollDevices(SavedSources());
+    auto list = PollToPrint();
     if (list.empty()) write(L"No devices with battery info found.\n");
     for (auto& s : list) {
         Accent accent = BrandOf(s);
@@ -1635,16 +1658,7 @@ int ListToConsole(bool dump) {
 
 // Machine-readable device list, shared with the Linux entry point (src/json_output.h).
 int ListJson() {
-    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (!out || out == INVALID_HANDLE_VALUE) {
-        if (AttachConsole(ATTACH_PARENT_PROCESS))
-            out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    }
-    std::string text = DevicesToJson(PollDevices(SavedSources()));  // UTF-8
-    if (out && out != INVALID_HANDLE_VALUE) {
-        DWORD written = 0;
-        WriteFile(out, text.data(), (DWORD)text.size(), &written, nullptr);
-    }
+    WriteUtf8(ConsoleOutput(), DevicesToJson(PollToPrint()));
     return 0;
 }
 
@@ -1755,8 +1769,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
-    // drain results posted after shutdown started
-    while (PeekMessageW(&m, nullptr, WM_RESULTS, WM_RESULTS, PM_REMOVE)) delete reinterpret_cast<std::vector<DeviceStatus>*>(m.lParam);
     if (notify) UnregisterDeviceNotification(notify);
     if (displayNotify) UnregisterPowerSettingNotification(displayNotify);
     if (g_worker) CloseHandle(g_worker);

@@ -41,6 +41,7 @@ void PollHecateG5(PollContext& ctx) {
                 }))
                 break;
         }
+        s.silent = !s.connected;
         ctx.Add(s, kVid, l.pid);
     }
 }
@@ -77,5 +78,6 @@ void PollMojhon(PollContext& ctx) {
         s.connected = true;
         return true;
     });
+    s.silent = !s.connected;
     ctx.Add(s, kVid, kPid);
 }

@@ -81,13 +81,6 @@ Low =
 Critical = 
 Empty = 
 
-# Device types (request window)
-mouse = 
-keyboard = 
-headset = 
-controller = 
-other = 
-
 # How a device is connected
 2.4 GHz dongle = 
 2.4 GHz dongle or USB = 

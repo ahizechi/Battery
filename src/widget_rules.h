@@ -43,4 +43,14 @@ inline int FreeSpot(int want, int w, int lo, int hi, std::vector<std::pair<int, 
     return best;
 }
 
+// Where the strip goes when it is let go at `at`: its usual place `home` from within `snap` of it, even if another
+// widget has moved in meanwhile (the usual place is the strip's own, and those widgets make room); else the free spot
+// nearest to where it is.
+inline int DropSpot(int at, int w, int home, int snap, const std::vector<std::pair<int, int>>& taken, int gap) {
+    home = std::max(0, home);
+    if (home - at < snap) return home;
+    const int spot = FreeSpot(at, w, 0, home + w, taken, gap);
+    return home - spot < snap ? home : spot;
+}
+
 }  // namespace widget_rules

@@ -2,7 +2,7 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Version 1.2.3 [-NotesFile notes.md]
 # It tags the current main, pushes the tag and waits for CI to build, test and upload a draft
 # release. Then it checks SHA256SUMS.txt against the draft's files, signs it with the release key
-# (scripts\sign-release.ps1), checks the signature against the key built into the app, uploads
+# (scripts\sign-release.ps1), checks the signature against the keys built into the app, uploads
 # SHA256SUMS.txt.sig and, with -NotesFile, the release notes, publishes the draft
 # (scripts\release-github.ps1) and reads it back the way the app does, without signing in.
 # Installed copies never see the draft, so they never meet an unsigned release. The key never
@@ -85,22 +85,26 @@ $sig = Join-Path $work 'SHA256SUMS.txt.sig'
 if (Test-Path -LiteralPath $sig) { Remove-Item -LiteralPath $sig }  # an earlier run's; signed again below
 $sums = Join-Path $work 'SHA256SUMS.txt'
 if (-not (Test-Path -LiteralPath $sums)) { throw "The draft has no SHA256SUMS.txt." }
-$listed = 0
+$listed = @()
 foreach ($line in (Get-Content -LiteralPath $sums)) {
     if ($line -notmatch '^([0-9a-fA-F]{64}) [ *](.+?)\s*$') { continue }
     $file = Join-Path $work $Matches[2]
     if (-not (Test-Path -LiteralPath $file) -or (Get-ReleaseFileHash $file) -ne $Matches[1].ToLower()) { throw "$($Matches[2]) does not match the checksum list." }
     Write-Host "  OK  $($Matches[2])"
-    $listed++
+    $listed += $Matches[2]
 }
-if ($listed -lt 2) { throw 'SHA256SUMS.txt lists fewer files than expected.' }
+if ($listed.Count -lt 2) { throw 'SHA256SUMS.txt lists fewer files than expected.' }
+$unlisted = @(Get-ChildItem -LiteralPath $work | Where-Object { $_.Name -ne 'SHA256SUMS.txt' -and $listed -notcontains $_.Name })
+if ($unlisted) { throw "The draft holds files that are not in SHA256SUMS.txt: $($unlisted.Name -join ', '). Nothing was signed or published." }
 
 Step "Signing the checksum list"
 $signArgs = @{ Version = $Version; KeyFile = $KeyFile; SumsFile = $sums; OutFile = $sig; Yes = $true; Password = $signingPassword }
 & (Join-Path $PSScriptRoot 'sign-release.ps1') @signArgs
-$public = [regex]::Match([IO.File]::ReadAllText((Join-Path $root 'src\update_public_key.h')), '"([A-Za-z0-9+/=]{40,})"').Groups[1].Value
+# The app accepts any key in the header: while the key changes, the old and the new one are both there.
+$keys = [regex]::Matches([IO.File]::ReadAllText((Join-Path $root 'src\update_public_key.h')), '"([A-Za-z0-9+/=]{40,})"') | ForEach-Object { $_.Groups[1].Value }
 $signature = [Convert]::FromBase64String((Get-Content -LiteralPath $sig -Raw).Trim())
-if (-not (Test-ReleaseSignature ([IO.File]::ReadAllBytes($sums)) $signature $public)) { throw 'The signature does not match the key built into the app.' }
+$data = [IO.File]::ReadAllBytes($sums)
+if (-not ($keys | Where-Object { Test-ReleaseSignature $data $signature $_ })) { throw 'The signature does not match a key built into the app.' }
 
 Step "Uploading the signature$(if ($NotesFile) { ' and the release notes' }), checking the draft and publishing it"
 $files = @(Get-ChildItem -LiteralPath $work -File | ForEach-Object FullName)

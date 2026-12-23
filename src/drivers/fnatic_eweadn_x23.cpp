@@ -63,7 +63,11 @@ void PollFnatic(PollContext& ctx) {
 // between polls so the reports queue up.
 void PollEweadnX23(PollContext& ctx) {
     constexpr USHORT kVid = 0x04F3, kPid = 0x026F;
-    static std::map<std::wstring, std::unique_ptr<HidDev>> open;
+    struct Listener {
+        std::unique_ptr<HidDev> dev;
+        ULONGLONG openedAt = 0;
+    };
+    static std::map<std::wstring, Listener> open;
     if (ctx.IsClaimed(kVid, kPid)) return;
     auto colls = ctx.Find(kVid, kPid, [](const HidColl& c) { return c.page() == 0x000A && c.inLen() == 32; });
     if (colls.empty()) {
@@ -77,30 +81,36 @@ void PollEweadnX23(PollContext& ctx) {
     s.via = L"2.4 GHz receiver";
     s.graceSec = 1800;
     s.connected = false;
+    bool starting = false;
     for (const HidColl* c : colls) {
-        auto& d = open[c->path];
-        bool fresh = !d;
-        if (fresh) {
-            d = std::make_unique<HidDev>();
-            if (!d->OpenReadOnly(*c)) { open.erase(c->path); continue; }
+        Listener& l = open[c->path];
+        if (!l.dev) {
+            l.dev = std::make_unique<HidDev>();
+            if (!l.dev->OpenReadOnly(*c)) { open.erase(c->path); continue; }
+            l.openedAt = GetTickCount64();
         }
-        // A handle open since the last poll has queued every report: nothing there means the mouse is off.
-        ULONGLONG end = GetTickCount64() + (fresh ? 6000 : 0);
         std::vector<BYTE> r;
         int level = -1;
-        // Drain what queued since the last poll (the newest counts), then wait for one if nothing was there.
-        while (d->Read(r, 30) >= 0)
+        // Drain what queued since the last poll; the newest counts.
+        const ULONGLONG drained = GetTickCount64() + 500;  // a device that never pauses must not hold the poll
+        while (GetTickCount64() < drained && l.dev->Read(r, 30) >= 0)
             if (r.size() >= 5 && r[0] == 0x04 && (r[1] | r[2] | r[3]) && r[4] <= 100) level = r[4];
-        while (level < 0) {
-            int left = (int)((LONGLONG)end - (LONGLONG)GetTickCount64());
-            if (left <= 0 || d->Read(r, left) < 0) break;
-            if (r.size() >= 5 && r[0] == 0x04 && (r[1] | r[2] | r[3]) && r[4] <= 100) level = r[4];
-        }
         if (level >= 0) {
             s.percent = level;
             s.connected = true;
             break;
         }
+        // Nothing queued means the mouse is asleep or off, once the handle has been open for a report's time.
+        const ULONGLONG listening = GetTickCount64() - l.openedAt;
+        if (listening < 6000) {
+            starting = true;
+            ctx.PollAgain((unsigned)(6000 - listening));
+        }
     }
+    if (starting && !s.connected) {
+        ctx.Claim(kVid, kPid);
+        return;
+    }
+    s.silent = !s.connected;
     ctx.Add(s, kVid, kPid);
 }

@@ -34,7 +34,7 @@ build/app_res.o: res/app.rc res/app.manifest res/app.ico res/app_light.ico res/G
 clean:
 	rm -rf build BatteryHub.exe
 
-test: test-update-core test-update-win test-update-signature
+test: test-app test-update-core test-update-win test-update-signature
 	@mkdir -p build
 	$(CXX) -std=c++17 -O2 -Wall tests/device_aliases_test.cpp -o build/device_aliases_test.exe
 	./build/device_aliases_test.exe
@@ -144,8 +144,12 @@ test: test-update-core test-update-win test-update-signature
 	./build/beiying_driver_test.exe
 	$(CXX) -std=c++17 -O2 -Wall -Wextra tests/bt_session_gate_test.cpp -o build/bt_session_gate_test.exe
 	./build/bt_session_gate_test.exe
-	$(CXX) $(CXXFLAGS) tests/cbmouse_reader_test.cpp src/drivers/aula.cpp -o build/cbmouse_reader_test.exe
-	./build/cbmouse_reader_test.exe
+	$(CXX) $(CXXFLAGS) tests/ajazz_aj179_driver_test.cpp src/drivers/misc_mice.cpp src/drivers/xenta_protocol.cpp -o build/ajazz_aj179_driver_test.exe
+	./build/ajazz_aj179_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/first_listen_test.cpp src/drivers/xenta_protocol.cpp -o build/first_listen_test.exe
+	./build/first_listen_test.exe
+	$(CXX) $(CXXFLAGS) tests/gamesir_ble_driver_test.cpp -o build/gamesir_ble_driver_test.exe
+	./build/gamesir_ble_driver_test.exe
 	$(CXX) -std=c++17 -O2 -Wall -Wextra tests/coarse_level_test.cpp -o build/coarse_level_test.exe
 	./build/coarse_level_test.exe
 	$(CXX) -std=c++17 -O2 -Wall -Wextra tests/charge_level_test.cpp -o build/charge_level_test.exe
@@ -164,10 +168,8 @@ test: test-update-core test-update-win test-update-signature
 	./build/gamesir_driver_test.exe
 	$(CXX) -std=c++17 -O2 -Wall -Wextra tests/glorious_model_i2_test.cpp -o build/glorious_model_i2_test.exe
 	./build/glorious_model_i2_test.exe
-	$(CXX) $(CXXFLAGS) tests/headset_chips_test.cpp src/drivers/headset_chips.cpp -o build/headset_chips_test.exe
-	./build/headset_chips_test.exe
-	$(CXX) $(CXXFLAGS) tests/holtek_reader_test.cpp src/drivers/atk_bitmouse.cpp -o build/holtek_reader_test.exe
-	./build/holtek_reader_test.exe
+	$(CXX) $(CXXFLAGS) tests/atk_nano8k_driver_test.cpp src/drivers/atk_bitmouse.cpp -o build/atk_nano8k_driver_test.exe
+	./build/atk_nano8k_driver_test.exe
 	$(CXX) $(CXXFLAGS) tests/hub_5565_headsets_test.cpp src/drivers/hub_5565_headsets.cpp -o build/hub_5565_headsets_test.exe
 	./build/hub_5565_headsets_test.exe
 	$(CXX) $(CXXFLAGS) tests/hyperx_dart_driver_test.cpp src/drivers/hyperx.cpp -o build/hyperx_dart_driver_test.exe
@@ -188,8 +190,8 @@ test: test-update-core test-update-win test-update-signature
 	./build/kysona_hide_test.exe
 	$(CXX) -std=c++17 -O2 -Wall tests/kysona_not_compx_test.cpp -o build/kysona_not_compx_test.exe
 	./build/kysona_not_compx_test.exe
-	$(CXX) $(CXXFLAGS) tests/launcher_reader_test.cpp src/drivers/darmoshark.cpp -o build/launcher_reader_test.exe
-	./build/launcher_reader_test.exe
+	$(CXX) $(CXXFLAGS) tests/darmoshark_nrf_driver_test.cpp src/drivers/darmoshark.cpp -o build/darmoshark_nrf_driver_test.exe
+	./build/darmoshark_nrf_driver_test.exe
 	$(CXX) $(CXXFLAGS) tests/logitech_c534_wake_test.cpp src/drivers/logitech.cpp -o build/logitech_c534_wake_test.exe
 	./build/logitech_c534_wake_test.exe
 	$(CXX) -std=c++17 -O2 -Wall tests/logitech_g435_0acb_driver_test.cpp -o build/logitech_g435_0acb_driver_test.exe
@@ -268,6 +270,31 @@ test: test-update-core test-update-win test-update-signature
 	./build/sinowealth_receiver_test.exe
 	$(CXX) $(CXXFLAGS) tests/vgn_protocol_test.cpp src/drivers/vgn_protocol.cpp -o build/vgn_protocol_test.exe
 	./build/vgn_protocol_test.exe
+	$(CXX) $(CXXFLAGS) tests/silent_devices_test.cpp \
+	    src/drivers/ajazz_aula_receivers.cpp src/drivers/hecate_mojhon.cpp \
+	    src/drivers/roccat.cpp src/drivers/logitech_centurion.cpp src/drivers/hub_5565_headsets.cpp -o build/silent_devices_test.exe
+	./build/silent_devices_test.exe
+	$(CXX) $(CXXFLAGS) tests/steam_controller_test.cpp -o build/steam_controller_test.exe
+	./build/steam_controller_test.exe
+	$(CXX) $(CXXFLAGS) tests/nuphy_halo96_test.cpp src/drivers/nuphy_halo96.cpp -o build/nuphy_halo96_test.exe
+	./build/nuphy_halo96_test.exe
+	$(CXX) $(CXXFLAGS) tests/eightbitdo_expiry_test.cpp -o build/eightbitdo_expiry_test.exe
+	./build/eightbitdo_expiry_test.exe
+	$(CXX) $(CXXFLAGS) tests/pulsar_model_retry_test.cpp src/drivers/kysona.cpp -o build/pulsar_model_retry_test.exe
+	./build/pulsar_model_retry_test.exe
+	$(CXX) $(CXXFLAGS) tests/armorx_test.cpp -o build/armorx_test.exe -lruntimeobject
+	./build/armorx_test.exe
+	$(CXX) $(CXXFLAGS) tests/jbl_speaker_thread_test.cpp -o build/jbl_speaker_thread_test.exe -lole32 -lsetupapi -lruntimeobject
+	./build/jbl_speaker_thread_test.exe
+
+# The app's own objects with a test's stand-in for some of them.
+test-app: $(OBJ)
+	$(CXX) $(CXXFLAGS) tests/app_devices_test.cpp $(filter-out build/main.o,$(OBJ)) -o build/app_devices_test.exe $(LIBS)
+	./build/app_devices_test.exe
+	$(CXX) $(CXXFLAGS) tests/devices_test.cpp \
+	    $(filter-out build/main.o build/hid.o build/drivers/jbl_speaker.o build/drivers/logitech_g435_jieli.o,$(OBJ)) \
+	    -o build/devices_test.exe $(LIBS)
+	./build/devices_test.exe
 
 test-update-core:
 	@mkdir -p build
@@ -293,4 +320,4 @@ e2e:
 	powershell -NoProfile -ExecutionPolicy Bypass -File tests/e2e/panel_e2e.ps1
 	powershell -NoProfile -ExecutionPolicy Bypass -File tests/e2e/strip_drag_e2e.ps1
 
-.PHONY: clean test e2e test-update-core test-update-win test-update-signature FORCE
+.PHONY: clean test e2e test-app test-update-core test-update-win test-update-signature FORCE

@@ -43,7 +43,6 @@ int main() {
 
     // A signature by any key other than the release key (this test key) is never a release. Whether a
     // release key is configured is enforced at compile time for official builds (update_signature.cpp).
-    (void)ReleaseKeyConfigured();
     assert(!VerifyReleaseSignature(sums, signature));
 
     // Hash lookup in the list.

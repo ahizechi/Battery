@@ -15,6 +15,26 @@ struct PollContext
     std::set<std::pair<USHORT, USHORT>> claimed;
     std::set<std::wstring> btContainers; // container ids PollBluetooth already reported
     std::vector<DeviceStatus> out;
+    unsigned nextPollMs = ~0u;  // when the next poll comes anyway; ~0u: there is none (--list, --json)
+    bool early = false;         // this poll picks up what an earlier one started: it must not start a query itself, or
+                                // a device that is off would be asked, and everything polled, without end
+    unsigned againMs = 0;       // poll again this soon, because a driver has a level on its way; 0: no need
+
+    void PollAgain(unsigned ms)
+    {
+        if (!againMs || ms < againMs) againMs = ms ? ms : 1;
+    }
+    // For a level a driver reads on its own thread, which can take longer than a poll. `readAt`: when the last
+    // one was read (0: none). `readingSince`: when the query running now was started (0: none is running).
+    // True when the last level can be shown: it is younger than `staleMs`, or the next one is being read.
+    // That next one would be stale itself by a late next poll, so then a poll comes early to pick it up.
+    bool LevelCounts(ULONGLONG readAt, ULONGLONG readingSince, unsigned staleMs)
+    {
+        const ULONGLONG now = GetTickCount64();
+        if (readingSince && nextPollMs >= staleMs)  // twice as long each time: a device that is off can take a minute to fail
+            PollAgain(now - readingSince < 4000 ? 4000 : (unsigned)(now - readingSince));
+        return readAt && (readingSince || now - readAt < staleMs);
+    }
 
     bool IsClaimed(USHORT vid, USHORT pid) const { return claimed.count({vid, pid}) != 0; }
     void Claim(USHORT vid, USHORT pid) { claimed.insert({vid, pid}); }
@@ -124,6 +144,7 @@ void PollAjazzAk992(PollContext& ctx); // AJAZZ AK992 on the Telink 2.4 GHz rece
 void PollFractal(PollContext& ctx);   // Fractal Design Scape headset (dongle or cable)
 void PollJabra(PollContext& ctx);     // Jabra GNP headsets, on USB or behind a Link dongle
 void PollJblSpeaker(PollContext& ctx); // JBL Flip 7 over Bluetooth LE (PR #274; refreshed on its own thread)
+void StopJblSpeaker();                // ends that thread while Bluetooth is off
 void PollJbl(PollContext& ctx);       // JBL Quantum wireless headsets (HIDV1 and HIDV3)
 void PollRog(PollContext& ctx);       // ASUS ROG keyboards, mice and the Pelta headset
 void PollZowie(PollContext& ctx);     // BenQ ZOWIE EC-CW / DW / U2 mice

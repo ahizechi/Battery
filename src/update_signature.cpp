@@ -81,12 +81,6 @@ bool VerifySignature(const std::string& data, const std::string& signatureText, 
     return ok;
 }
 
-bool ReleaseKeyConfigured() {
-    for (const char* key : ReleaseKeys)
-        if (key && *key) return true;
-    return false;
-}
-
 bool VerifyReleaseSignature(const std::string& data, const std::string& signatureText) {
     for (const char* key : ReleaseKeys)
         if (key && *key && VerifySignature(data, signatureText, key)) return true;

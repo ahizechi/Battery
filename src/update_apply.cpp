@@ -150,7 +150,7 @@ int RunApplyMode(int argc, wchar_t** argv) {
         if (guard != INVALID_HANDLE_VALUE) CloseHandle(guard);
         CloseHandle(parent);
         Error(L"The update installer failed verification. Your current version was kept.");
-        return 2;
+        return 1;
     }
     std::wstring arguments = L"/SP- /SILENT /NORESTART /RESTARTEXITCODE=3010 /WBUPDATE=1 /DIR=" + QuoteArgument(installed.directory) +
         (installed.allUsers ? L" /ALLUSERS" : L" /CURRENTUSER");

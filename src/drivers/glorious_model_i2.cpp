@@ -11,7 +11,6 @@
 // different layout and is not handled here.
 #include "drivers.h"
 
-#include <algorithm>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -24,11 +23,13 @@ namespace {
 constexpr USHORT kVid = 0x093A;
 constexpr USHORT kReceiver = 0x821D;
 constexpr USHORT kCable = 0x821A;
+constexpr ULONGLONG kFirstFrameMs = 45000;  // a new listener has heard one by then, unless the mouse is off
 constexpr ULONGLONG kFrameFreshMs = 90000;  // frames every 20-40 s; older means the mouse is off
 
 struct Listener {
     std::unique_ptr<HidDev> dev;
     int percent = -1;
+    ULONGLONG openedAt = 0;
     ULONGLONG lastFrameAt = 0;
 };
 
@@ -46,29 +47,29 @@ void PollGloriousModelI2(PollContext& ctx) {
     for (const HidColl* c : ctx.Find(kVid, kReceiver, IsBatteryCollection)) {
         present.insert(c->path);
         Listener& l = g_listeners[c->path];
-        const bool fresh = !l.dev;
-        if (fresh) {
+        if (!l.dev) {
             l.dev = std::make_unique<HidDev>();
             if (!l.dev->OpenReadOnly(*c)) {
                 g_listeners.erase(c->path);
                 continue;
             }
+            l.openedAt = GetTickCount64();
         }
-        // Drain everything queued since the last poll. A new listener waits up to 5 s for its first
-        // frame; afterwards a short read is enough.
-        const ULONGLONG until = GetTickCount64() + (fresh ? 5000 : 0);
+        // Drain everything queued since the last poll.
+        const ULONGLONG stop = GetTickCount64() + 500;  // a device that never pauses must not hold the poll
         std::vector<BYTE> report;
-        for (;;) {
-            const LONGLONG left = (LONGLONG)until - (LONGLONG)GetTickCount64();
-            const int wait = fresh ? (int)std::max<LONGLONG>(1, left) : 30;
-            if (fresh && left <= 0) break;
-            if (l.dev->Read(report, wait) < 3) break;
+        while (GetTickCount64() < stop) {
+            if (l.dev->Read(report, 30) < 3) break;
             int percent = -1;
             if (!glorious_model_i2::ParseBatteryReport(report, percent)) continue;
             l.percent = percent;
             l.lastFrameAt = GetTickCount64();
         }
-        if (l.percent < 0) continue;
+        if (l.percent < 0) {
+            const ULONGLONG listening = GetTickCount64() - l.openedAt;
+            if (listening < kFirstFrameMs) ctx.PollAgain((unsigned)(kFirstFrameMs - listening));
+            continue;
+        }
         const bool cable = !ctx.Find(kVid, kCable, [](const HidColl&) { return true; }).empty();
         if (!cable && GetTickCount64() - l.lastFrameAt > kFrameFreshMs) continue;  // off: grace keeps the value
         DeviceStatus s;
