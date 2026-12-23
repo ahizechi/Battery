@@ -24,7 +24,8 @@ struct WidgetItem {
 };
 
 namespace widget {
-// Creates the widget on the primary taskbar. Clicks are reported by posting `clickMsg` to `notifyWnd`.
+// Creates the widget on the primary taskbar. Clicks are reported by posting `clickMsg` to `notifyWnd`;
+// with wParam 1 the strip has started to be dragged instead.
 bool Create(HINSTANCE inst, HWND notifyWnd, UINT clickMsg, bool lightTheme);
 void Destroy();
 bool Alive();

@@ -72,7 +72,6 @@ void Toggle(HINSTANCE inst, HWND owner, POINT anchor, bool light, bool rtl, Buil
 void Refresh();
 // Follows the taskbar's light or dark theme.
 void SetLight(bool light);
-bool Visible();
 void Close();
 
 }  // namespace flyout

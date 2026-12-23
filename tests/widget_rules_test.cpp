@@ -39,6 +39,21 @@ int main() {
     // Nowhere wide enough: where it was dropped, inside the bounds.
     assert(FreeSpot(450, 100, 0, 300, { { 0, 300 } }, 6) == 200);
 
+    // Dragging on the same taskbar, 100 wide with its usual place at 800, pulled there from within 12.
+    using widget_rules::DragSpot;
+    bool away = false;
+    assert(DragSpot(795, 100, 800, 12, away, {}, 6) == 795 && !away);  // the first pixels follow the pointer
+    assert(DragSpot(785, 100, 800, 12, away, taken, 6) == 785 && away);
+    assert(DragSpot(795, 100, 800, 12, away, {}, 6) == 800);           // having been away, near home is home
+    assert(DragSpot(900, 100, 800, 12, away, {}, 6) == 800);           // never over the notification area
+    assert(DragSpot(720, 100, 800, 12, away, taken, 6) == 766);        // beside the widget, not across it
+    assert(DragSpot(-30, 100, 800, 12, away, taken, 6) == 0);
+    // Another widget has moved into the usual place: the strip can still go back there, and nowhere near it is offered.
+    assert(DragSpot(790, 100, 800, 12, away, { { 810, 890 } }, 6) == 800);
+    assert(DragSpot(780, 100, 800, 12, away, { { 810, 890 } }, 6) == 704);
+    // The gap beside a widget ends just short of home: straight home rather than a jump when it is let go.
+    assert(DragSpot(770, 100, 800, 12, away, { { 700, 785 } }, 6) == 800);
+
     std::puts("widget_rules_test: ok");
     return 0;
 }

@@ -1,7 +1,8 @@
 # End-to-end test of dragging the taskbar strip: the real BatteryHub.exe through its entry point, dragged with real
 # pointer input (the cursor is put back afterwards). Checks that a drag moves the strip and is not a click, that the
-# place is saved and kept after a restart, that the strip never ends up on the taskbar's buttons, and that a drag
-# back to the tray puts it in its usual place.
+# place is saved and kept after a restart, that the strip never covers the taskbar's buttons or another program's
+# widget, not even on the way, and stays where it was let go, that Esc calls a drag off and a right-click does not
+# interrupt it, that a press let go elsewhere is not a click, and that a drag back to the tray puts it in its usual place.
 #
 # Needs an interactive desktop with a horizontal, left-to-right Windows 11 taskbar on the main screen; no other
 # BatteryHub may be running. HKCU\Software\WirelessBattery is saved first and restored at the end, whatever happens.
@@ -27,6 +28,8 @@ public static class Drag {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string n);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out PT p);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint f, IntPtr e);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, int d, IntPtr e);
   public static IntPtr Find(uint pid, string cls, bool visible) {
     IntPtr found = IntPtr.Zero;
@@ -81,6 +84,22 @@ function Buttons {
     if ($b.Width -gt 0 -and $b.Right -le $tray) { ,@([int]$b.Left, [int]$b.Right) }
   }
 }
+# Other programs' widgets on the taskbar (Aux's player ...), as screen spans; empty when there are none.
+function Widgets {
+  [uint32]$explorer = 0; [Drag]::GetWindowThreadProcessId($taskbar, [ref]$explorer) | Out-Null
+  $bar = New-Object Drag+RECT; [Drag]::GetWindowRect($taskbar, [ref]$bar) | Out-Null
+  for ($c = [Drag]::GetWindow($taskbar, 5); $c -ne [IntPtr]::Zero; $c = [Drag]::GetWindow($c, 2)) {
+    [uint32]$p = 0; [Drag]::GetWindowThreadProcessId($c, [ref]$p) | Out-Null
+    $r = New-Object Drag+RECT
+    if ($p -ne $explorer -and $p -ne $script:pid_ -and [Drag]::IsWindowVisible($c) -and [Drag]::GetWindowRect($c, [ref]$r) -and
+        $r.R -gt $r.L -and ($r.R - $r.L) -le ($bar.R - $bar.L) / 3) { ,@($r.L, $r.R) }
+  }
+}
+function Over($spans, $r) { @($spans | Where-Object { $_[0] -lt $r.R -and $_[1] -gt $r.L }).Count }
+function Press { [Drag]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 }
+function Release { [Drag]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 300 }
+function MoveTo([int]$x, [int]$y) { [Drag]::SetCursorPos($x, $y) | Out-Null; [Drag]::mouse_event(1, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 25 }
+function Middle { $r = StripRect; [int](($r.L + $r.R) / 2); [int](($r.T + $r.B) / 2) }
 # Presses on the strip's middle, moves the pointer by dx in steps, and releases.
 function DragBy([int]$dx) {
   $r = StripRect; $x = [int](($r.L + $r.R) / 2); $y = [int](($r.T + $r.B) / 2)
@@ -140,11 +159,39 @@ try {
     DragBy ($mid - [int](($r.L + $r.R) / 2))
     Start-Sleep -Seconds 3  # the buttons are read on another thread
     $r = StripRect
-    $over = @(Buttons | Where-Object { $_[0] -lt $r.R -and $_[1] -gt $r.L })
-    Check ($over.Count -eq 0) "dropped on the buttons, it moves to a free gap ($($r.L)-$($r.R))"
+    Check ((Over (Buttons) $r) -eq 0) "dropped on the buttons, it is in a free gap ($($r.L)-$($r.R))"
+    Check ($r.L -eq $midDrag.L) 'it stays exactly where it was let go'
+
+    # Slowly from one end of the taskbar to the other: at no step on a button or another program's widget.
+    $r = StripRect; $x, $y = Middle
+    MoveTo $x $y; Start-Sleep -Milliseconds 150; Press
+    $grab = $x - $r.L
+    MoveTo ($x - 20) $y; Start-Sleep -Milliseconds 1500  # the buttons are read when the drag starts
+    $covered = 0; $steps = 0; $spots = @{}
+    for ($to = $grab + 10; $to -lt $home_.L + $grab - 20; $to += 25) {
+      MoveTo $to $y; $s = StripRect; $steps++; $spots[$s.L] = 1
+      if ((Over $btns $s) -or (Over (Widgets) $s)) { $covered++ }
+    }
+    Release
+    Check ($covered -eq 0) "dragged along the whole taskbar, it covers nothing on the way ($covered of $steps steps, $($spots.Count) places, $(@(Widgets).Count) other widgets)"
   } else {
     Check $false 'the taskbar buttons could be read'
   }
+
+  Write-Host 'Called off with Esc'
+  $before = StripRect; $saved_ = Setting 'TaskbarOffset'
+  $x, $y = Middle
+  $dir = if ($before.L -gt 400) { -1 } else { 1 }
+  MoveTo $x $y; Start-Sleep -Milliseconds 150; Press
+  foreach ($i in 1..10) { MoveTo ($x + $dir * 15 * $i) $y }
+  $moved = StripRect
+  [Drag]::mouse_event(8, 0, 0, 0, [IntPtr]::Zero); [Drag]::mouse_event(16, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 300
+  Check ((Panel) -eq [IntPtr]::Zero) 'a right-click during a drag does nothing'
+  [Drag]::keybd_event(0x1B, 0, 0, [IntPtr]::Zero); [Drag]::keybd_event(0x1B, 0, 2, [IntPtr]::Zero); Start-Sleep -Milliseconds 300
+  Check ($moved.L -ne $before.L -and (StripRect).L -eq $before.L) 'Esc puts it back where the drag started'
+  MoveTo ($x + $dir * 170) $y
+  Release
+  Check ((StripRect).L -eq $before.L -and (Setting 'TaskbarOffset') -eq $saved_ -and (Panel) -eq [IntPtr]::Zero) 'letting go after Esc neither moves it, saves nor clicks'
 
   Write-Host 'Back to the tray'
   $r = StripRect
@@ -153,6 +200,11 @@ try {
   Check ([Math]::Abs((StripRect).L - $home_.L) -le 2) 'it is back in its usual place'
 
   Write-Host 'Click'
+  $x, $y = Middle
+  MoveTo $x $y; Start-Sleep -Milliseconds 150; Press
+  MoveTo $x ($y - 120)
+  Release
+  Check ((Panel) -eq [IntPtr]::Zero) 'a press let go off the strip is not a click'
   $r = StripRect
   [Drag]::SetCursorPos([int](($r.L + $r.R) / 2), [int](($r.T + $r.B) / 2)) | Out-Null; Start-Sleep -Milliseconds 150
   [Drag]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 40; [Drag]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)

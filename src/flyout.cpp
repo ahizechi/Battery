@@ -6,6 +6,7 @@
 // The focus ring shows only once the keyboard is used. Drawn by a software Direct2D target (no GPU device).
 #include "flyout.h"
 
+#include "geist.h"
 #include "panel_icons.h"
 
 #include <commctrl.h>
@@ -109,24 +110,6 @@ D2D1_COLOR_F Mix(D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
 template <class T> void SafeRelease(T*& p) {
     if (p) p->Release();
     p = nullptr;
-}
-
-// The Geist font data is the exe's own resource, read in place; this owner keeps nothing alive.
-struct StaticOwner : IUnknown {
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** p) override {
-        *p = id == __uuidof(IUnknown) ? this : nullptr;
-        return *p ? S_OK : E_NOINTERFACE;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
-    ULONG STDMETHODCALLTYPE Release() override { return 1; }
-} g_owner;
-
-bool GeistResource(const void*& data, DWORD& size) {
-    HRSRC r = FindResourceW(nullptr, L"GEIST", MAKEINTRESOURCEW(10));  // RT_RCDATA
-    HGLOBAL res = r ? LoadResource(nullptr, r) : nullptr;
-    data = res ? LockResource(res) : nullptr;
-    size = data ? SizeofResource(nullptr, r) : 0;
-    return data != nullptr;
 }
 
 // ---- state (exists only while the panel is open) ----------------------------------------------------
@@ -378,18 +361,7 @@ bool MakeText() {
         return false;
     const void* data = nullptr;
     DWORD size = 0;
-    IDWriteFontFile* file = nullptr;
-    IDWriteFontSetBuilder1* builder = nullptr;
-    IDWriteFontSet* set = nullptr;
-    if (GeistResource(data, size) && SUCCEEDED(g->dw->CreateInMemoryFontFileLoader(&g->loader)) &&
-        SUCCEEDED(g->dw->RegisterFontFileLoader(g->loader)) &&
-        SUCCEEDED(g->loader->CreateInMemoryFontFileReference(g->dw, data, size, &g_owner, &file)) &&
-        SUCCEEDED(g->dw->CreateFontSetBuilder(&builder)) && SUCCEEDED(builder->AddFontFile(file)) &&
-        SUCCEEDED(builder->CreateFontSet(&set)))
-        g->dw->CreateFontCollectionFromFontSet(set, &g->geist);
-    SafeRelease(set);
-    SafeRelease(builder);
-    SafeRelease(file);
+    if (geist::Resource(data, size)) g->geist = geist::Collection(g->dw, data, size, g->loader);
 
     IDWriteFontCollection* coll = g->geist;
     const wchar_t* family = coll ? L"Geist" : L"Segoe UI";
@@ -437,10 +409,12 @@ void FreeText() {
     SafeRelease(g->dw);
 }
 
-float TextWidth(const std::wstring& s, IDWriteTextFormat* f) {
+// `tabular` as in Text: digits of one width are wider than the proportional ones.
+float TextWidth(const std::wstring& s, IDWriteTextFormat* f, bool tabular = false) {
     IDWriteTextLayout* l = nullptr;
     float w = 0;
     if (f && SUCCEEDED(g->dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), f, 2000, 100, &l))) {
+        if (tabular && g->tabular) l->SetTypography(g->tabular, { 0, (UINT32)s.size() });
         DWRITE_TEXT_METRICS m{};
         l->GetMetrics(&m);
         w = m.widthIncludingTrailingWhitespace;
@@ -682,10 +656,11 @@ void PaintRow(const Row& r, int index, Cell cell, bool focused) {
                 }
             }
             const float nameX = x0 + kIcon + 10;
-            const float valueW = std::max(28.0f, TextWidth(r.value, g->medium) + 1);  // at least the bar's width
+            const float valueW = std::max(28.0f, TextWidth(r.value, g->medium, true) + 1);  // at least the bar's width
             const float valueX = chevronX - 4 - valueW;
-            Text(r.text, g->body, Box(nameX, y + 7, valueX - 6 - nameX, 18), r.dim ? t.muted : t.text);
-            Text(r.detail, g->small, Box(nameX, y + 25, valueX - 6 - nameX, 17), r.dim ? t.faint : t.muted);
+            const D2D1_RECT_F name = r.detail.empty() ? Box(nameX, y, valueX - 6 - nameX, h) : Box(nameX, y + 7, valueX - 6 - nameX, 18);
+            Text(r.text, g->body, name, r.dim ? t.muted : t.text);
+            if (!r.detail.empty()) Text(r.detail, g->small, Box(nameX, y + 25, valueX - 6 - nameX, 17), r.dim ? t.faint : t.muted);
             D2D1_COLOR_F level = r.dim ? t.faint : r.low ? t.bad : r.charging ? t.good : t.text;
             // Trailing is the panel's outer edge in both directions (an RTL format leads from the right).
             Text(r.value, g->medium, Box(valueX, y + 7, valueW, 18), level, DWRITE_TEXT_ALIGNMENT_TRAILING, true);
@@ -1006,7 +981,7 @@ void SyncEdit() {
         if (!g->gdiGeist) {
             const void* data = nullptr;
             DWORD size = 0, count = 0;
-            if (GeistResource(data, size)) g->gdiGeist = AddFontMemResourceEx(const_cast<void*>(data), size, nullptr, &count);
+            if (geist::Resource(data, size)) g->gdiGeist = AddFontMemResourceEx(const_cast<void*>(data), size, nullptr, &count);
         }
         if (!g->editFont)
             g->editFont = CreateFontW(-(int)std::round(13 * s), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
@@ -1375,12 +1350,14 @@ LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             SetCapture(h);
             return 0;
         }
+        case WM_CAPTURECHANGED:  // another window took the pointer: the press is over
+            g->pressed = -1;
+            return 0;
         case WM_LBUTTONUP: {
-            ReleaseCapture();
+            const int pressed = g->pressed;
+            ReleaseCapture();  // clears g->pressed
             float s = Scale();
             int hit = HitTest(GET_X_LPARAM(lp) / s, GET_Y_LPARAM(lp) / s);
-            int pressed = g->pressed;
-            g->pressed = -1;
             g->keyboard = false;
             int seg = SegmentAt(hit, GET_X_LPARAM(lp) / s, GET_Y_LPARAM(lp) / s);
             if (hit == pressed && seg >= 0) {
@@ -1556,8 +1533,6 @@ void SetLight(bool light) {
     InvalidateRect(g->wnd, nullptr, FALSE);
     if (g->edit) InvalidateRect(g->edit, nullptr, TRUE);
 }
-
-bool Visible() { return g != nullptr; }
 
 void Close() {
     Free();

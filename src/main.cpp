@@ -67,9 +67,9 @@ bool g_hideLastKnown = false;  // hide (last known) / asleep devices from taskba
 bool g_showDisconnectedDevices = false;  // opt-in, explicit driver-reported offline devices only
 std::wstring g_widgetMonitor = L"all";  // which taskbars show the widget: "all", "main" or one monitor id
 bool g_widgetBackground = false;  // draw a plate behind the taskbar text (transparent taskbar themes)
-bool g_stacked = false;      // icon above the percentage (menu option)
+bool g_stacked = false;      // icon above the percentage (setting)
 bool g_brandColors = false;  // off by default; known brands get their color (Razer green, Logitech blue, ...)
-bool g_showCharging = true;  // green level bar on the taskbar and the blue tray bar while charging (menu option)
+bool g_showCharging = true;  // green level bar on the taskbar and the blue tray bar while charging (setting)
 unsigned g_hardwareMask = 0;  // hardware readings after the batteries (taskbar widget only); off by default
 UINT g_hardwareSeconds = HARDWARE_DEFAULT_SECONDS;
 bool g_displayOn = true;  // hardware readings pause while the display is off (Windows tells us)
@@ -936,9 +936,6 @@ void ReAddAll() {
     UpdatePlaceholder();
 }
 
-// Switches the UI language ("" = follow Windows) and redraws everything that shows text.
-void SetLanguage(const std::wstring& code);
-
 void RedrawAll() {
     if (g_alertIconAdded) {  // alert icon shares the placeholder's HICON
         KillTimer(g_hwnd, TIMER_ALERT_ICON);
@@ -954,6 +951,7 @@ void RedrawAll() {
     UpdatePlaceholder();
 }
 
+// Switches the UI language ("" = follow Windows) and redraws everything that shows text.
 void SetLanguage(const std::wstring& code) {
     i18n::SetChoice(code);
     RedrawAll();  // tray tooltips and the placeholder text
@@ -1060,22 +1058,25 @@ std::wstring Capital(std::wstring s) {
 const wchar_t* kDot = L"  ·  ";  // between parts of a status line
 
 std::wstring Join(const std::vector<std::wstring>& parts) {
+    // Right to left, a mark on each side of the dot keeps "2.4 GHz" and "84%" from running into each other.
+    const std::wstring dot = i18n::Rtl() ? L"\u200F" + std::wstring(kDot) + L"\u200F" : kDot;
     std::wstring out;
     for (const auto& p : parts)
-        if (!p.empty()) out += (out.empty() ? L"" : kDot) + p;
+        if (!p.empty()) out += (out.empty() ? L"" : dot) + p;
     return out;
 }
 
-// The panel's status line for a device: how it is connected and what it is doing.
-std::wstring StatusLine(const TrayEntry& e, bool withLevel) {
+// What a device is doing. Its own page also says how it is connected and gives the level in words; in the
+// list the row shows the level, so an ordinary device has no second line.
+std::wstring StatusLine(const TrayEntry& e, bool ownPage) {
     const auto& s = e.st;
     std::vector<std::wstring> parts;
-    if (!s.via.empty()) parts.push_back(T(s.via));
+    if (ownPage && !s.via.empty()) parts.push_back(T(s.via));
     if (g_skipped.count(s.key)) parts.push_back(Capital(T(L"not read while hidden")));
     else if (!s.connected) parts.push_back(Capital(T(L"off / not connected")));
     else {
-        if (withLevel && s.percent >= 0) parts.push_back(s.levelText.empty() ? std::to_wstring(s.percent) + L"%" : T(s.levelText));
-        if (s.percent < 0 && e.lastPct >= 0)
+        if (ownPage && s.percent >= 0) parts.push_back(s.levelText.empty() ? std::to_wstring(s.percent) + L"%" : T(s.levelText));
+        if (s.percent < 0 && e.lastPct >= 0 && (ownPage || !s.asleep))
             parts.push_back(TF(L"{percent}% (last known)", { { L"percent", std::to_wstring(e.lastPct) } }));
         if (s.full || (s.charging && s.percent >= 100)) parts.push_back(Capital(T(L"fully charged")));
         else if (s.charging) parts.push_back(Capital(T(L"charging")));
@@ -1100,7 +1101,7 @@ flyout::Row DeviceRow(const TrayEntry& e) {
     r.value = !live ? (shown >= 0 ? std::to_wstring(shown) + L"%" : L"–")
                     : (s.levelText.empty() ? std::to_wstring(s.percent) + L"%" : T(s.levelText));
     r.dim = !live || IsHidden(s.key) || s.asleep;
-    r.charging = live && s.charging && !s.full;
+    r.charging = live && (s.charging || s.full);
     r.low = live && !r.charging && s.percent <= alerts::LowThreshold(g_alertOverrides, s.key);
     std::wstring key = s.key;
     r.open = [key] { return DevicePage(key); };
@@ -1236,6 +1237,7 @@ flyout::Page DevicePage(const std::wstring& key) {
         flyout::Row after = Action(g_wantWidget ? T(L"Right") : T(L"Down"), [key] { MoveEntry(key, +1); }, canRight);
         before.chip = after.chip = true;
         before.columns = after.columns = 2;
+        if (i18n::Rtl() && g_wantWidget) std::swap(before, after);  // the panel is mirrored: Left stays on the left
         p.rows.push_back(before);
         p.rows.push_back(after);
     }
@@ -1292,7 +1294,7 @@ std::wstring MonitorValue() {
 
 flyout::Page HardwareRatePage() {
     flyout::Page p;
-    p.title = T(L"Refresh");
+    p.title = T(L"Check every");
     for (UINT s : HARDWARE_SECONDS)
         p.rows.push_back(Chip(TF(L"{seconds} s", { { L"seconds", std::to_wstring(s) } }), s == g_hardwareSeconds, [s] { SetHardwareSeconds(s); }, 3));
     return p;
@@ -1306,7 +1308,7 @@ flyout::Page HardwarePage() {
         r.columns = 2;
         p.rows.push_back(std::move(r));
     }
-    p.rows.push_back(Picker(T(L"Refresh"), TF(L"{seconds} s", { { L"seconds", std::to_wstring(g_hardwareSeconds) } }), HardwareRatePage,
+    p.rows.push_back(Picker(T(L"Check every"), TF(L"{seconds} s", { { L"seconds", std::to_wstring(g_hardwareSeconds) } }), HardwareRatePage,
                             g_wantWidget && g_hardwareMask != 0));
     return p;
 }
@@ -1511,7 +1513,8 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_WIDGET_CLICK:
-            TogglePanel();
+            if (wp) flyout::Close();  // the strip is being dragged
+            else TogglePanel();
             return 0;
         case WM_ENDSESSION:  // sign-out / shutdown / installer restart manager
             if (wp) DestroyWindow(h);
