@@ -153,24 +153,37 @@ std::wstring ExePath() {
     return p;
 }
 
-// Devices the user chose to hide (by key), stored as a REG_MULTI_SZ.
+// A saved list of strings (REG_MULTI_SZ); empty when it is missing or oversized.
+std::vector<std::wstring> LoadList(const wchar_t* name) {
+    std::vector<std::wstring> list;
+    DWORD size = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, name, RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS ||
+        !size || size > 128 * 1024) return list;
+    std::vector<wchar_t> buf(size / sizeof(wchar_t) + 2, 0);
+    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, name, RRF_RT_REG_MULTI_SZ, nullptr, buf.data(), &size) != ERROR_SUCCESS)
+        return list;
+    for (const wchar_t* p = buf.data(); *p; p += wcslen(p) + 1) list.push_back(p);
+    return list;
+}
+
+template <class List>
+void SaveList(const wchar_t* name, const List& list) {
+    std::wstring multi;
+    for (const std::wstring& item : list) { multi += item; multi.push_back(L'\0'); }
+    multi.push_back(L'\0');
+    if (multi.size() == 1) multi.push_back(L'\0');
+    RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, name, REG_MULTI_SZ, multi.data(), (DWORD)(multi.size() * sizeof(wchar_t)));
+}
+
+// Devices the user chose to hide (by key).
 std::set<std::wstring> g_hidden;
 
 void LoadHidden() {
-    DWORD size = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"HiddenDevices", RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS || !size)
-        return;
-    std::vector<wchar_t> buf(size / sizeof(wchar_t) + 1, 0);
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"HiddenDevices", RRF_RT_REG_MULTI_SZ, nullptr, buf.data(), &size) != ERROR_SUCCESS)
-        return;
-    for (const wchar_t* p = buf.data(); *p; p += wcslen(p) + 1) g_hidden.insert(p);
+    for (const std::wstring& key : LoadList(L"HiddenDevices")) g_hidden.insert(key);
 }
 
 void SaveHidden() {
-    std::wstring multi;
-    for (const auto& k : g_hidden) { multi += k; multi.push_back(L'\0'); }
-    multi.push_back(L'\0');
-    RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"HiddenDevices", REG_MULTI_SZ, multi.data(), (DWORD)(multi.size() * sizeof(wchar_t)));
+    SaveList(L"HiddenDevices", g_hidden);
 }
 
 bool IsHidden(const std::wstring& key) { return g_hidden.count(key) != 0; }
@@ -187,14 +200,7 @@ std::map<std::wstring, PausedDevice> g_paused;
 std::set<std::wstring> g_skipped;  // keys of hidden devices the poll skips right now
 
 void LoadPaused() {
-    DWORD size = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"PausedDevices", RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS || !size)
-        return;
-    std::vector<wchar_t> buf(size / sizeof(wchar_t) + 1, 0);
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"PausedDevices", RRF_RT_REG_MULTI_SZ, nullptr, buf.data(), &size) != ERROR_SUCCESS)
-        return;
-    for (const wchar_t* p = buf.data(); *p; p += wcslen(p) + 1) {
-        std::wstring line = p;
+    for (const std::wstring& line : LoadList(L"PausedDevices")) {
         size_t t1 = line.find(L'\t'), t2 = t1 == std::wstring::npos ? t1 : line.find(L'\t', t1 + 1);
         if (t2 == std::wstring::npos || t1 == 0) continue;
         PausedDevice d;
@@ -209,15 +215,13 @@ void LoadPaused() {
 }
 
 void SavePaused() {
-    std::wstring multi;
+    std::vector<std::wstring> list;
     for (const auto& [key, d] : g_paused) {
         wchar_t ids[16];
         swprintf(ids, 16, L"%04X:%04X", d.vid, d.pid);
-        multi += key + L"\t" + ids + L"\t" + d.name;
-        multi.push_back(L'\0');
+        list.push_back(key + L"\t" + ids + L"\t" + d.name);
     }
-    multi.push_back(L'\0');
-    RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"PausedDevices", REG_MULTI_SZ, multi.data(), (DWORD)(multi.size() * sizeof(wchar_t)));
+    SaveList(L"PausedDevices", list);
 }
 
 // Sources in Settings: a source that is off is never touched (see PollOptions).
@@ -225,26 +229,15 @@ bool g_readBluetooth = true, g_readXInput = true;
 SRWLOCK g_optionsLock = SRWLOCK_INIT;
 PollOptions g_pollOptions;  // guarded by g_optionsLock; copied by the worker before every poll
 
-// The user's left-to-right order (device keys), stored as a REG_MULTI_SZ. Devices not in it follow
+// The user's left-to-right order (device keys). Devices not in it follow
 // in the default order (by type, then name).
 std::vector<std::wstring> g_order;
 
-void LoadOrder() {
-    DWORD size = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"DeviceOrder", RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS || !size)
-        return;
-    std::vector<wchar_t> buf(size / sizeof(wchar_t) + 1, 0);
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"DeviceOrder", RRF_RT_REG_MULTI_SZ, nullptr, buf.data(), &size) != ERROR_SUCCESS)
-        return;
-    for (const wchar_t* p = buf.data(); *p; p += wcslen(p) + 1) g_order.push_back(p);
-}
+void LoadOrder() { g_order = LoadList(L"DeviceOrder"); }
 
 void SaveOrder() {
     if (g_order.size() > 64) g_order.resize(64);  // forget long-gone devices
-    std::wstring multi;
-    for (const auto& k : g_order) { multi += k; multi.push_back(L'\0'); }
-    multi.push_back(L'\0');
-    RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"DeviceOrder", REG_MULTI_SZ, multi.data(), (DWORD)(multi.size() * sizeof(wchar_t)));
+    SaveList(L"DeviceOrder", g_order);
 }
 
 bool IsEntryHidden(const TrayEntry& e) {
@@ -273,45 +266,26 @@ void SaveBoolSetting(const wchar_t* name, bool on) {
     RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, name, REG_DWORD, &v, sizeof(v));
 }
 
-// A REG_MULTI_SZ with one "device-key<TAB>threshold" entry per override.
+// Saved as one "device-key<TAB>threshold" entry per override.
 // Threshold -1 disables alerts; a missing key uses the default 15%.
 std::map<std::wstring, int> g_alertOverrides;
 
 void LoadAlertThresholds() {
-    DWORD size = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"AlertThresholds", RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS ||
-        size < 2 * sizeof(wchar_t) || size > 128 * 1024) return;
-    std::vector<wchar_t> buf(size / sizeof(wchar_t) + 2, 0);
-    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"AlertThresholds", RRF_RT_REG_MULTI_SZ, nullptr, buf.data(), &size) != ERROR_SUCCESS)
-        return;
-    size_t limit = size / sizeof(wchar_t);
-    for (size_t i = 0; i < limit && buf[i];) {
-        size_t end = i;
-        while (end < limit && buf[end]) ++end;
-        if (end == limit) break;
-        std::wstring item(buf.data() + i, end - i);
+    for (const std::wstring& item : LoadList(L"AlertThresholds")) {
         size_t sep = item.rfind(L'\t');
-        if (sep != std::wstring::npos && sep != 0) {
-            std::wstring value = item.substr(sep + 1);
-            wchar_t* tail = nullptr;
-            long n = std::wcstol(value.c_str(), &tail, 10);
-            if (tail != value.c_str() && *tail == 0 && n >= -1 && n <= 40 && alerts::ValidOverride((int)n))
-                g_alertOverrides[item.substr(0, sep)] = (int)n;
-        }
-        i = end + 1;
+        if (sep == std::wstring::npos || sep == 0) continue;
+        std::wstring value = item.substr(sep + 1);
+        wchar_t* tail = nullptr;
+        long n = std::wcstol(value.c_str(), &tail, 10);
+        if (tail != value.c_str() && *tail == 0 && n >= -1 && n <= 40 && alerts::ValidOverride((int)n))
+            g_alertOverrides[item.substr(0, sep)] = (int)n;
     }
 }
 
 void SaveAlertThresholds() {
-    std::wstring multi;
-    for (const auto& [key, threshold] : g_alertOverrides) {
-        multi += key + L"\t" + std::to_wstring(threshold);
-        multi.push_back(L'\0');
-    }
-    multi.push_back(L'\0');
-    if (multi.size() == 1) multi.push_back(L'\0');
-    RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"AlertThresholds", REG_MULTI_SZ,
-                    multi.data(), (DWORD)(multi.size() * sizeof(wchar_t)));
+    std::vector<std::wstring> list;
+    for (const auto& [key, threshold] : g_alertOverrides) list.push_back(key + L"\t" + std::to_wstring(threshold));
+    SaveList(L"AlertThresholds", list);
 }
 
 bool LoadWidgetMode() { return LoadBoolSetting(L"TaskbarWidget", true); }
