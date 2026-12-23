@@ -30,16 +30,41 @@ BOOL WINAPI SendRequest(HINTERNET, LPCWSTR, DWORD, LPVOID, DWORD, DWORD, DWORD_P
 #define WinHttpSetTimeouts httpTest::SetTimeouts
 #define WinHttpSetOption httpTest::SetOption
 #define WinHttpSendRequest httpTest::SendRequest
+static std::wstring shown;  // the last message box's text
+static int WINAPI FakeMessageBox(HWND, LPCWSTR text, LPCWSTR, UINT) { shown = text; return IDOK; }
+#undef MessageBoxW
+#define MessageBoxW FakeMessageBox
 #include "../src/update_win.cpp"
 #undef WinHttpSetTimeouts
 #undef WinHttpSetOption
 #undef WinHttpSendRequest
 #include "../src/update_apply.cpp"
+#undef MessageBoxW
 #include <shellapi.h>
 #include <cassert>
 #include <cstdio>
 
+// What the app says once the update helper has ended with this code.
+static std::wstring AfterHelper(int code) {
+    shown.clear();
+    std::wstring command = L"cmd.exe /c exit " + std::to_wstring(code);
+    STARTUPINFOW si{ sizeof(si) };
+    PROCESS_INFORMATION pi{};
+    assert(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi));
+    CloseHandle(pi.hThread);
+    assert(WaitForSingleObject(pi.hProcess, 10000) == WAIT_OBJECT_0);
+    updates::applyProcess = pi.hProcess;
+    updates::operation = updates::Operation::Installing;
+    updates::Tick(nullptr);
+    assert(!updates::Busy() && !updates::applyProcess);
+    return shown;
+}
+
 int main() {
+    // 0: updated. 1: the helper has told the user why. 2: it refused to start and showed nothing itself.
+    assert(AfterHelper(0).empty() && AfterHelper(1).empty());
+    assert(AfterHelper(2) == L"Could not start the update helper. Your current version was kept.");
+
     httpTest::rejectTimeouts = true;
     auto rejectedTimeouts = updates::FetchRelease();
     assert(!rejectedTimeouts.success && !rejectedTimeouts.metadataValid && httpTest::sends == 0);

@@ -17,7 +17,6 @@ constexpr std::size_t MaxSignatureBytes = 1024;
 bool VerifySignature(const std::string& data, const std::string& signatureText, const std::string& keyBase64);
 // Tries every key in update_public_key.h. False when none is configured.
 bool VerifyReleaseSignature(const std::string& data, const std::string& signatureText);
-bool ReleaseKeyConfigured();
 // The lowercase hex SHA-256 listed for fileName in a sha256sum-style list ("<hex>  <name>" or
 // "<hex> *<name>" per line). False unless exactly one well-formed line names it.
 bool SignedHash(const std::string& sums, const std::string& fileName, std::string& hex);
