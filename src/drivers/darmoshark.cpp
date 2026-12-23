@@ -138,73 +138,7 @@ bool NrfReadBattery(HidDev& device, int& percent, bool& charging, BYTE op = 0x41
     return false;
 }
 
-// One Launcher request: report id 0 + [command][00][81][01], checksum over the 64-byte payload.
-// The frame layout and the checksum rule are Keychron's (keychron.cpp:128-133, SetChecksum at
-// :112-116) and identical to the Darmoshark request above (darmoshark.cpp:114-118). A reply is
-// accepted when it echoes the command at byte 0 and 01 at byte 3 (keychron.cpp:142).
-bool LauncherQuery(HidDev& device, BYTE command, std::vector<BYTE>& reply) {
-    std::vector<BYTE> requestPayload(kNrfFrame, 0);
-    requestPayload[0] = command;
-    requestPayload[2] = 0x81;
-    requestPayload[3] = 0x01;
-    requestPayload[kNrfFrame - 1] = NrfChecksum(requestPayload);
-
-    std::vector<BYTE> request(1, 0x00);  // report id 0 (unnumbered)
-    request.insert(request.end(), requestPayload.begin(), requestPayload.end());
-
-    device.Flush();
-    if (!device.Write(request)) return false;
-
-    const auto deadline = GetTickCount64() + kNrfTimeoutMs;
-    std::vector<BYTE> rawReply;
-    for (auto now = GetTickCount64(); now < deadline; now = GetTickCount64()) {
-        const auto waitMs = static_cast<int>((std::min)(100ULL, deadline - now));
-        if (device.Read(rawReply, waitMs) < 13) continue;  // keychron.cpp:141
-        // Read() already drops a leading report-id 0 (hid.cpp:182). A reply that still carries it
-        // (65 bytes, leading 00) is normalized to the 64-byte payload here.
-        const size_t offset = rawReply.size() == kNrfFrame + 1 && rawReply[0] == 0x00 ? 1 : 0;
-        const size_t end = (std::min)(rawReply.size(), offset + kNrfFrame);
-        reply.assign(rawReply.begin() + offset, rawReply.begin() + end);
-        if (reply[0] != command || reply[3] != 0x01) continue;
-        return true;
-    }
-    return false;
-}
 }  // namespace
-
-// Launcher battery protocol on usage page FF0A, usage 0x0001, 65-byte input/output reports, shared
-// by two reply layouts that are tried in this order:
-//  1. Darmoshark M3S Pro on the Nordic 1K receiver (strong): 41 00 81 01 asks, the 64-byte payload
-//     sums to 0xA1, the reply starts 41 00 8C 01 and carries the percent at byte 6
-//     (darmoshark.cpp:113-134). This layout has no charging flag.
-//  2. Keychron 4K mouse on the 4K Link receiver (medium): the 01 00 81 01 probe answers with a tag
-//     at bytes 6/7; any tag other than 0x3434 and 0x362D marks the 4K layout, whose 41 00 81 01
-//     reply carries the percent at byte 6 (1..100) and the charging state at byte 5
-//     (keychron.cpp:128-145, 4K branch at :392-406). 0x3434 and 0x362D mark the 8K layout, which
-//     this reader does not decode.
-// Read-only: it only requests the battery state and changes nothing on the device.
-bool LauncherReadBattery(const HidColl& collection, int& percent, bool& charging) {
-    HidDev device;
-    if (!device.Open(collection)) return false;
-
-    std::vector<BYTE> reply;
-    if (LauncherQuery(device, 0x41, reply) && reply.size() >= kNrfFrame &&
-        reply[2] == 0x8C && reply[3] == 0x01 &&
-        reply[kNrfFrame - 1] == NrfChecksum(reply) && reply[6] <= 100) {
-        percent = reply[6];
-        charging = false;
-        return true;
-    }
-
-    if (!LauncherQuery(device, 0x01, reply)) return false;
-    const USHORT tag = static_cast<USHORT>(reply[6] | (reply[7] << 8));
-    if (tag == 0x3434 || tag == 0x362D) return false;
-    if (!LauncherQuery(device, 0x41, reply)) return false;
-    if (reply[6] < 1 || reply[6] > 100) return false;
-    percent = reply[6];
-    charging = reply[5] != 0;
-    return true;
-}
 
 void PollDarmosharkNrf(PollContext& ctx) {
     // M3S Pro on the Nordic 1K receiver (0723, interface 3), and the M3 PRO on its receivers 0725 / 0734 and its

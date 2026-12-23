@@ -190,7 +190,7 @@ void ReadNameAndType20(Hidpp& h, BYTE idx, DeviceStatus& s) {
     if (!f) return;
     std::vector<BYTE> p;
     if (h.Call(idx, f, 0, {}, p) && !p.empty()) {
-        int len = p[0];
+        int len = std::min<int>(p[0], 64);  // the device says how long: do not ask 255 times
         std::string name;
         while ((int)name.size() < len) {
             if (!h.Call(idx, f, 1, { (BYTE)name.size() }, p) || p.empty()) break;
@@ -297,6 +297,9 @@ bool PollLogitechDevice(PollContext& ctx, USHORT pid, const std::vector<const Hi
     // C534 keyboards can take over a second to wake (issue #4116). Allow one extra
     // ping per physical receiver per poll, not per slot, to bound the added latency.
     bool wakeRetryAvailable = pid == 0xC534;
+    // A slot without an answer is a sleeping device; more than three at once is a receiver that does not answer
+    // at all, and then the rest only get the time an empty slot's error takes (about 20 ms) and some to spare.
+    int silentMs = 0;
     for (BYTE idx : indices) {
         DeviceStatus s;
         s.key = L"logi:" + Hex4(pid) + suffix + L":" + std::to_wstring(idx);
@@ -308,15 +311,17 @@ bool PollLogitechDevice(PollContext& ctx, USHORT pid, const std::vector<const Hi
         // Logi Bolt (BLE-based) keyboards/mice can take ~600-800 ms to wake from BLE peripheral
         // latency on the initial ping when idle, whereas empty or offline receiver slots immediately
         // return a 0x8F error from the receiver in ~20 ms.
-        int pingTimeoutMs = (idx == 0xFF) ? 400 : 1000;
+        int pingTimeoutMs = (idx == 0xFF) ? 400 : silentMs < 3000 ? 1000 : 150;
         bool timedOut = false;
         int r = h.Request(idx, 0x00, 0x10 | kSwId, { 0, 0, 0x5A }, p, err, false, pingTimeoutMs, &timedOut);
         if (idx != 0xFF && wakeRetryAvailable && r == -1 && timedOut) {
             wakeRetryAvailable = false;
+            silentMs += pingTimeoutMs;
             // A second ping to an already waking keyboard usually answers within 200 ms.
             // Keep the existing 1000 ms reply window; never retry explicit receiver errors.
-            r = h.Request(idx, 0x00, 0x10 | kSwId, { 0, 0, 0x5A }, p, err, false, pingTimeoutMs);
+            r = h.Request(idx, 0x00, 0x10 | kSwId, { 0, 0, 0x5A }, p, err, false, pingTimeoutMs, &timedOut);
         }
+        if (timedOut) silentMs += pingTimeoutMs;
         bool found = false;
         if (r == 1 && p.size() >= 3 && p[0] >= 2) {
             ReadNameAndType20(h, idx, s);

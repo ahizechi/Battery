@@ -41,6 +41,7 @@ void PollAjazzAj200p(PollContext& ctx) {
                 }))
                 break;
         }
+        s.silent = !s.connected;
         ctx.Add(s, kVid, pid);
     }
 }
@@ -186,6 +187,7 @@ void PollVgnTurbo(PollContext& ctx) {
             s.connected = true;
             return true;
         });
+        s.silent = !s.connected;
         ctx.Add(s, kVid, m.pid);
     }
 }

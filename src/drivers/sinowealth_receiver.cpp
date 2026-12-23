@@ -1,6 +1,5 @@
 // Protocol reference: https://github.com/OpenMouse-Project/mouse-protocol/blob/main/docs/redragon-m690-pro-testing.md
 #include "drivers.h"
-#include "family_readers.h"
 
 namespace {
 bool Query(HidDev& device, BYTE command, std::vector<BYTE>& reply) {
@@ -11,15 +10,6 @@ bool Query(HidDev& device, BYTE command, std::vector<BYTE>& reply) {
     return device.GetFeature(5, reply) && reply.size() == 8 &&
            reply[0] == 5 && reply[1] == command;
 }
-}
-
-// The same two read queries the driver sends: 05 80 link, then 05 90 battery.
-bool SinowealthQuery(HidDev& device, DeviceStatus& status) {
-    std::vector<BYTE> link, battery;
-    if (!Query(device, 0x80, link) || link[2] != 1) return false;
-    if (!Query(device, 0x90, battery) || battery[2] != 0x11 || battery[3] > 100) return false;
-    status.percent = battery[3];
-    return true;
 }
 
 void PollSinowealthReceiver(PollContext& ctx) {

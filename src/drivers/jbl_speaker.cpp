@@ -408,33 +408,53 @@ void RefreshJblSpeakers(PollContext& ctx) {
 }
 }  // namespace
 
-// Connecting to the speaker takes seconds (and up to 10 s for the first discovery), so a background thread
-// refreshes it about once a minute and every poll reports the latest result, like marshall.cpp and
-// gamesir_ble.cpp. A one-shot --list usually finishes before the first reading.
-void PollJblSpeaker(PollContext& ctx) {
-    static std::mutex lock;
-    static std::vector<DeviceStatus> cached;
-    static ULONGLONG cachedAt = 0;
-    static bool started = false;
-    {
-        std::lock_guard<std::mutex> g(lock);
-        if (!started) {
-            started = true;
-            HANDLE t = CreateThread(nullptr, 0, [](LPVOID) -> DWORD {
-                for (;;) {
-                    PollContext c;
-                    RefreshJblSpeakers(c);
-                    {
-                        std::lock_guard<std::mutex> g2(lock);
-                        cached = c.out;
-                        cachedAt = GetTickCount64();
-                    }
-                    Sleep(60 * 1000);
-                }
-            }, nullptr, 0, nullptr);
-            if (t) CloseHandle(t);
+namespace {
+struct Reader {
+    std::mutex lock;
+    bool wanted = false, running = false;
+    std::vector<DeviceStatus> latest;
+    ULONGLONG readAt = 0;
+};
+Reader g_reader;
+
+DWORD WINAPI ReadThread(LPVOID) {
+    for (;;) {
+        PollContext c;
+        RefreshJblSpeakers(c);
+        {
+            std::lock_guard<std::mutex> guard(g_reader.lock);
+            g_reader.latest = c.out;
+            g_reader.readAt = GetTickCount64();
         }
-        if (cachedAt && GetTickCount64() - cachedAt < 5 * 60 * 1000)
-            for (const auto& s : cached) ctx.out.push_back(s);
+        Sleep(60 * 1000);
+        std::lock_guard<std::mutex> guard(g_reader.lock);
+        if (!g_reader.wanted) {
+            g_reader.running = false;
+            return 0;
+        }
     }
+}
+}  // namespace
+
+// Connecting to the speaker takes seconds (and up to 10 s for the first discovery), so a background thread
+// refreshes it about once a minute and every poll reports the latest result. A one-shot --list usually
+// finishes before the first reading.
+void PollJblSpeaker(PollContext& ctx) {
+    std::lock_guard<std::mutex> guard(g_reader.lock);
+    if (!g_reader.wanted) g_reader.readAt = 0;  // a reading from before Bluetooth was switched off
+    g_reader.wanted = true;
+    if (!g_reader.running) {
+        if (HANDLE t = CreateThread(nullptr, 0, ReadThread, nullptr, 0, nullptr)) {
+            g_reader.running = true;
+            CloseHandle(t);
+        }
+    }
+    if (g_reader.readAt && GetTickCount64() - g_reader.readAt < 5 * 60 * 1000)
+        for (const auto& s : g_reader.latest) ctx.out.push_back(s);
+}
+
+// Bluetooth is switched off: the thread ends at its next turn without reading again.
+void StopJblSpeaker() {
+    std::lock_guard<std::mutex> guard(g_reader.lock);
+    g_reader.wanted = false;
 }

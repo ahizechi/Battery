@@ -53,10 +53,10 @@ worked out from GameSir's Android app (`BluetoothLeService`, "get base info").
 3. **Keep the poll fast.** The BLE connection can take seconds, or time out while the pad is
    asleep, so the query runs on its own thread:
    - at most every 2 minutes after a good read, or every minute after a failed one
-   - the poll reports the cached reading, and stops reporting it once it is 6 minutes old
+   - the poll reports the last reading while it is under 6 minutes old or the next one is being read
    - `graceSec` then keeps it visible, dimmed, as asleep
-   - only the first poll of a run waits for the thread, once, with an absolute 4-second deadline,
-     so the level shows on start and in `--list`
+   - no poll waits for the thread: when the next poll is too far off to pick up the answer in time
+     ("Check every" 10 minutes, `--list`), an early second poll does, after about 4 seconds
 4. **Hide the fake Xbox entry.** When the dongle is present, the driver claims `3537:1015`:
    - the Windows.Gaming.Input path now skips claimed vendor/product ids
    - the XInput path gets each slot's vendor/product id from `XInputGetCapabilitiesEx` (xinput1_4

@@ -97,7 +97,16 @@ std::wstring ModelName(const HidColl& c) {
     return L"8BitDo Wireless Controller";
 }
 
+constexpr int kGraceSec = 1800;
+
+// The Ultimate 2's last level, whichever of its links gave it.
 int g_lastUltimate2Pct = -1;
+ULONGLONG g_lastUltimate2At = 0;
+
+void RememberUltimate2(int percent) {
+    g_lastUltimate2Pct = percent;
+    g_lastUltimate2At = GetTickCount64();
+}
 
 bool QueryVendor(HidDev& d, const std::vector<BYTE>& req, BYTE cmdLo, BYTE cmdHi, std::vector<BYTE>& r) {
     d.Flush();
@@ -120,7 +129,7 @@ bool PollVendorCollection(const HidColl& c, DeviceStatus& s) {
     s.name = ModelName(c);
     s.kind = DeviceKind::Gamepad;
     s.via = L"2.4 GHz dongle or USB";
-    s.graceSec = 1800;
+    s.graceSec = kGraceSec;
 
     std::vector<BYTE> r;
     bool wired = false;
@@ -139,7 +148,7 @@ bool PollVendorCollection(const HidColl& c, DeviceStatus& s) {
             int pct = r[18] & 0x7F;
             if (pct > 0 && pct <= 100) {
                 s.percent = pct;
-                if (ult2) g_lastUltimate2Pct = pct;
+                if (ult2) RememberUltimate2(pct);
                 return true;
             }
         }
@@ -161,13 +170,13 @@ bool PollVendorCollection(const HidColl& c, DeviceStatus& s) {
             s.connected = true;
             s.percent = pct;
             s.charging = (r[18] & 0x80) != 0 && pct < 100;
-            if (ult2) g_lastUltimate2Pct = pct;
+            if (ult2) RememberUltimate2(pct);
             return true;
         }
     }
 
     if (isDongle || c.pid == kPidDongle || c.pid == kPidDongle24GIdle) {
-        if (ult2 && g_lastUltimate2Pct >= 0) {
+        if (ult2 && g_lastUltimate2Pct >= 0 && GetTickCount64() - g_lastUltimate2At < kGraceSec * 1000ULL) {
             s.connected = true;
             s.percent = -1;
             s.asleep = true;
@@ -206,7 +215,7 @@ bool PollDInputGamepad(const HidColl& c, DeviceStatus& s) {
     s.percent = r[14] & 0x7F;
     s.charging = (r[14] & 0x80) != 0 && s.percent < 100;
     s.graceSec = 180;
-    if (ult2 && s.percent > 0) g_lastUltimate2Pct = s.percent;
+    if (ult2 && s.percent > 0) RememberUltimate2(s.percent);
     return true;
 }
 

@@ -4,7 +4,6 @@
 // the charging flag. Its setup exchange mirrors the official AJAZZ app's read-only
 // output reports captured on HID interface 1 (FFB2:0001).
 #include "drivers.h"
-#include "family_readers.h"
 
 #include <map>
 #include <memory>
@@ -169,8 +168,6 @@ void PollAjazzNearlink(PollContext& ctx) {
 }
 
 }  // namespace
-
-bool IcarusQueryBattery(const HidColl& collection, int& percent) { return QueryIcarusBattery(collection, percent); }
 
 void PollPressPlayIcarus(PollContext& ctx) {
     PollIcarus(ctx);

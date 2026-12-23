@@ -2,7 +2,7 @@
 
 ## Why the original program missed the mouse
 
-`PollAllDevices()` enumerates Windows HID top-level collections once per refresh. Each vendor
+`PollDevices()` enumerates Windows HID top-level collections once per refresh. Each vendor
 driver recognises a protocol, adds a `DeviceStatus`, and claims its VID/PID so the generic drivers
 do not add it again. The UI already handles percentage, charging, and the last reading while asleep.
 
@@ -143,10 +143,10 @@ separate verified implementation. Do not send guessed queries to them.
 ## Polling and identity
 
 - Reading is passive. Matching `FF00:0002` handles stay open between polls (matching `PollXenta`)
-  so Windows buffers status frames arriving during the 60-second refresh interval; each poll drains
-  any queued frames (keeping the newest valid battery reading) before falling back to a 5-second
-  wait on first open or an empty queue. Unplugged devices are removed and their handles closed.
-  Unrelated packets do not restart the deadline.
+  so Windows buffers status frames arriving during the refresh interval; each poll drains any queued
+  frames and keeps the newest valid battery reading. No poll waits for a frame: a handle opened less
+  than 10 seconds ago asks for an early second poll instead. A handle that fails at once (receiver
+  reset) is opened again. Unplugged devices are removed and their handles closed.
 - The embedded mouse PID, or a known cable/receiver pair for legacy devices, gives the same UI key
   across cable changes. Cable and receiver readings are merged into one entry, preferring the cable's
   state while preserving a valid receiver percentage if the cable reports an unknown level.

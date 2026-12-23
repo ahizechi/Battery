@@ -160,6 +160,7 @@ const XentaModel kXentaModels[] = {
 
 struct XentaListener {
     std::unique_ptr<HidDev> dev;
+    ULONGLONG openedAt = 0;
     std::vector<BYTE> last, prev;  // the two most recent battery frames
     ULONGLONG lastFrameAt = 0;
     // ARDOR Fury V2: keep the last CONFIRMED tier even when one new frame
@@ -184,19 +185,16 @@ void PollXenta(PollContext& ctx) {
         for (const HidColl* c : ctx.Find(0x1D57, pid, IsXentaStatus)) {
             present.insert(c->path);
             XentaListener& l = g_xenta[c->path];
-            bool fresh = !l.dev;
-            if (fresh) {
+            if (!l.dev) {
                 l.dev = std::make_unique<HidDev>();
                 if (!l.dev->OpenReadOnly(*c)) { g_xenta.erase(c->path); continue; }
+                l.openedAt = GetTickCount64();
             }
-            // Take everything queued since the last poll; a new listener waits for two frames.
-            ULONGLONG until = GetTickCount64() + (fresh ? 5000 : 0);
+            // Take everything queued since the last poll.
             std::vector<BYTE> r;
-            int got = 0;
-            while (true) {
-                int wait = fresh && got < 2 ? (int)std::max<LONGLONG>(1, (LONGLONG)until - (LONGLONG)GetTickCount64()) : 30;
-                if (fresh && got < 2 && (LONGLONG)until - (LONGLONG)GetTickCount64() <= 0) break;
-                if (l.dev->Read(r, wait) < 5) break;
+            const ULONGLONG stop = GetTickCount64() + 500;  // a device that never pauses must not hold the poll
+            while (GetTickCount64() < stop) {
+                if (l.dev->Read(r, 30) < 5) break;
                 xenta_protocol::BatteryReport frame;
                 if (!xenta_protocol::ParseBatteryReport(r, frame)) continue;
                 l.prev = l.last;
@@ -220,7 +218,12 @@ void PollXenta(PollContext& ctx) {
                         }
                     }
                 }
-                got++;
+            }
+            // A new listener needs two frames, which take up to 5 s: poll again then.
+            const ULONGLONG listening = GetTickCount64() - l.openedAt;
+            if (l.prev.empty() && listening < 5000) {
+                ctx.PollAgain((unsigned)(5000 - listening));
+                continue;
             }
             // For ARDOR, an established battery reading remains usable between
             // polls. If the dongle stops sending reports for 45 s, mark asleep
@@ -297,13 +300,15 @@ void PollAjazz(PollContext& ctx) {
                     return (BYTE)sum == r[31];
                 });
                 if (!ok || r[13] > 100) continue;
+                const bool receiver = vid == 0x249A;
+                // An all-zero payload passes the sum. A receiver without its mouse has no link; a cable has a mouse.
+                if (!receiver && !(r[4] | r[5] | r[6] | r[7])) continue;
                 DeviceStatus s;
                 s.key = L"ajazz:" + Hex4(vid) + L":" + Hex4(pid);
                 std::string model;
                 for (int i = 4; i < 8 && r[i] >= 0x20 && r[i] < 0x7F; i++) model += (char)r[i];
                 s.name = model.size() == 4 && model[0] == 'M' ? L"Ajazz AJ" + std::wstring(model.begin() + 1, model.end()) : L"Ajazz mouse";
                 s.kind = DeviceKind::Mouse;
-                bool receiver = vid == 0x249A;
                 s.via = receiver ? L"2.4 GHz receiver" : L"USB cable";
                 s.connected = !receiver || r[14] != 0;
                 s.charging = r[12] != 0;

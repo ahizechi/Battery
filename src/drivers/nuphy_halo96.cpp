@@ -109,7 +109,7 @@ void PollNuphyHalo96(PollContext& ctx) {
         const auto sample = it->second->Sample();
         if (sample.percent < 0) continue;
         DeviceStatus status;
-        status.key = L"nuphy:" + c->path;
+        status.key = ctx.StableKey(L"nuphy:halo96");
         status.name = L"NuPhy Halo96 V2";
         status.via = L"2.4 GHz receiver";
         status.kind = DeviceKind::Keyboard;

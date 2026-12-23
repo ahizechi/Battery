@@ -125,6 +125,7 @@ void PollKoneProAir(PollContext& ctx) {
             }
         }
         if (!s.connected && l.cable) continue;
+        s.silent = !s.connected;
         // The mouse on its cable beside its dongle is one entry, shown as charging.
         bool merged = false;
         for (auto& o : ctx.out)

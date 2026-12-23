@@ -12,6 +12,7 @@
 #include <cwchar>
 #include <cwctype>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -767,7 +768,15 @@ void UpdatePollOptions() {
     ReleaseSRWLockExclusive(&g_optionsLock);
 }
 
-void OnResults(std::vector<DeviceStatus>& results) {
+// A device that stopped answering keeps its last value for a while (at least two poll intervals): a sleeping
+// one looks the same as one that is off.
+bool InGrace(const TrayEntry& e) {
+    return e.st.graceSec > 0 && e.st.connected &&
+           GetTickCount64() - e.lastSeen < std::max<ULONGLONG>((ULONGLONG)e.st.graceSec * 1000, 2ULL * g_pollIntervalMs);
+}
+
+// `notRead`: the USB ids that poll skipped, which can differ from what is hidden by now.
+void OnResults(std::vector<DeviceStatus>& results, const std::vector<std::pair<unsigned short, unsigned short>>& notRead) {
     std::map<std::wstring, bool> seen;
     bool pausedChanged = false;
     for (auto& s : results) {
@@ -780,6 +789,7 @@ void OnResults(std::vector<DeviceStatus>& results) {
                 pausedChanged = true;
             }
         }
+        if (const auto it = g_entries.find(s.key); s.silent && it != g_entries.end() && InGrace(it->second)) continue;
         if (s.millivolts > 0 || g_chargeLevels.count(s.key))
             s.percent = charge_level::Next(g_chargeLevels[s.key], s.percent, s.charging, s.full, s.millivolts > 0,
                                            GetTickCount64() / 1000);
@@ -802,18 +812,17 @@ void OnResults(std::vector<DeviceStatus>& results) {
     }
     for (auto it = g_entries.begin(); it != g_entries.end();) {
         auto& e = it->second;
-        // Some receivers drop sleeping devices from the link; keep showing the last value for a while
-        // (at least two poll intervals).
-        bool inGrace = !seen.count(it->first) && e.st.graceSec > 0 && e.st.connected &&
-                       GetTickCount64() - e.lastSeen <
-                           std::max<ULONGLONG>((ULONGLONG)e.st.graceSec * 1000, 2ULL * g_pollIntervalMs);
+        // Some receivers drop sleeping devices from the link, others stay silent about them.
+        bool inGrace = !seen.count(it->first) && InGrace(e);
         if (inGrace) {
             e.st.percent = -1;
             e.st.asleep = true;
             ApplyEntry(e);
         }
         // Skipped (hidden) devices were not read on purpose: keep them so the menu can show them again.
-        if (!seen.count(it->first) && !inGrace && !g_skipped.count(it->first)) {
+        const bool skipped = g_skipped.count(it->first) ||
+                             std::find(notRead.begin(), notRead.end(), std::make_pair(e.st.vid, e.st.pid)) != notRead.end();
+        if (!seen.count(it->first) && !inGrace && !skipped) {
             if (it->second.added) TrayDelete(it->second.uid);
             if (it->second.icon) DestroyIcon(it->second.icon);
             it = g_entries.erase(it);
@@ -1443,20 +1452,41 @@ std::vector<DeviceStatus> DemoDevices() {
     return devices;
 }
 
+// The newest poll's results, until the window takes them. WM_RESULTS only says they are there: any program can
+// send that message, so it carries nothing.
+struct PollResults {
+    std::vector<DeviceStatus> devices;
+    std::vector<std::pair<unsigned short, unsigned short>> notRead;
+};
+SRWLOCK g_resultsLock = SRWLOCK_INIT;
+std::unique_ptr<PollResults> g_results;
+
 DWORD WINAPI Worker(LPVOID) {
     // At sign-in a USB receiver may enumerate before its wireless link is ready.
     constexpr DWORD startupPollDelays[] = { 3000, 7000, 15000 };
     size_t startupPoll = 0;
     HANDLE events[2] = { g_stopEvt, g_refreshEvt };
+    bool early = false;
     for (;;) {
         AcquireSRWLockShared(&g_optionsLock);
         PollOptions options = g_pollOptions;
         ReleaseSRWLockShared(&g_optionsLock);
-        auto* v = new std::vector<DeviceStatus>(g_demo ? DemoDevices() : PollDevices(options));
-        if (!PostMessageW(g_hwnd, WM_RESULTS, 0, (LPARAM)v)) delete v;
         DWORD delay = g_pollIntervalMs;
         if (startupPoll < ARRAYSIZE(startupPollDelays)) delay = startupPollDelays[startupPoll++];
-        if (WaitForMultipleObjects(2, events, FALSE, delay) == WAIT_OBJECT_0) return 0;
+        options.nextPollMs = delay;
+        options.early = early;
+        unsigned againMs = 0;
+        auto results = std::make_unique<PollResults>();
+        results->devices = g_demo ? DemoDevices() : PollDevices(options, &againMs);
+        results->notRead = std::move(options.skip);
+        AcquireSRWLockExclusive(&g_resultsLock);
+        g_results = std::move(results);
+        ReleaseSRWLockExclusive(&g_resultsLock);
+        PostMessageW(g_hwnd, WM_RESULTS, 0, 0);
+        early = againMs && againMs < delay;
+        const DWORD woke = WaitForMultipleObjects(2, events, FALSE, early ? againMs : delay);
+        if (woke == WAIT_OBJECT_0) return 0;
+        if (woke != WAIT_TIMEOUT) early = false;  // a refresh is a poll of its own
     }
 }
 
@@ -1474,9 +1504,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     switch (msg) {
         case WM_RESULTS: {
-            auto* v = reinterpret_cast<std::vector<DeviceStatus>*>(lp);
-            OnResults(*v);
-            delete v;
+            AcquireSRWLockExclusive(&g_resultsLock);
+            auto results = std::move(g_results);
+            ReleaseSRWLockExclusive(&g_resultsLock);
+            if (results) OnResults(results->devices, results->notRead);
             return 0;
         }
         case WM_TRAY:
@@ -1551,19 +1582,38 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(h, msg, wp, lp);
 }
 
+std::string Utf8(const std::wstring& s) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0, nullptr, nullptr);
+    std::string u(n, 0);
+    WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), u.data(), n, nullptr, nullptr);
+    return u;
+}
+void WriteUtf8(HANDLE to, const std::string& text) {
+    DWORD written;
+    WriteFile(to, text.data(), (DWORD)text.size(), &written, nullptr);
+}
+// Where --list, --json and --dump print: the redirected output, else the console this was started from, else null.
+HANDLE ConsoleOutput() {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if ((!out || out == INVALID_HANDLE_VALUE) && AttachConsole(ATTACH_PARENT_PROCESS))
+        out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    return out == INVALID_HANDLE_VALUE ? nullptr : out;
+}
+// One poll, and a second one when a level is on its way.
+std::vector<DeviceStatus> PollToPrint() {
+    PollOptions options = SavedSources();
+    unsigned againMs = 0;
+    auto devices = PollDevices(options, &againMs);
+    if (!againMs) return devices;
+    Sleep(std::min(againMs, 6000u));
+    options.early = true;
+    return PollDevices(options);
+}
+
 // `BatteryHub.exe --list` prints what it finds, `--dump` every HID collection.
 int ListToConsole(bool dump) {
-    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (!out || out == INVALID_HANDLE_VALUE) {
-        if (AttachConsole(ATTACH_PARENT_PROCESS)) out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    }
-    auto write = [&](const std::wstring& s) {
-        int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0, nullptr, nullptr);
-        std::string u(n, 0);
-        WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), u.data(), n, nullptr, nullptr);
-        DWORD w;
-        WriteFile(out, u.data(), (DWORD)u.size(), &w, nullptr);
-    };
+    HANDLE out = ConsoleOutput();
+    auto write = [&](const std::wstring& s) { WriteUtf8(out, Utf8(s)); };
     if (dump) {
         // Also saved to a file: PowerShell does not wait for this windowed exe, so console output can end up
         // after the prompt or get lost, and a double-click has no console at all.
@@ -1575,14 +1625,10 @@ int ListToConsole(bool dump) {
         if (f != INVALID_HANDLE_VALUE) {
             std::wstring crlf;
             for (wchar_t ch : text) crlf += ch == L'\n' ? std::wstring(L"\r\n") : std::wstring(1, ch);
-            int n = WideCharToMultiByte(CP_UTF8, 0, crlf.c_str(), (int)crlf.size(), nullptr, 0, nullptr, nullptr);
-            std::string u = "\xEF\xBB\xBF" + std::string(n, 0);  // UTF-8 byte order mark, so Notepad shows it right
-            WideCharToMultiByte(CP_UTF8, 0, crlf.c_str(), (int)crlf.size(), u.data() + 3, n, nullptr, nullptr);
-            DWORD w;
-            WriteFile(f, u.data(), (DWORD)u.size(), &w, nullptr);
+            WriteUtf8(f, "\xEF\xBB\xBF" + Utf8(crlf));  // UTF-8 byte order mark, so Notepad shows it right
             CloseHandle(f);
         }
-        if (out && out != INVALID_HANDLE_VALUE) {
+        if (out) {
             write(text);
             write(std::wstring(L"\nAlso saved to ") + path + L"\n");
         } else {
@@ -1590,7 +1636,7 @@ int ListToConsole(bool dump) {
         }
         return 0;
     }
-    auto list = PollDevices(SavedSources());
+    auto list = PollToPrint();
     if (list.empty()) write(L"No devices with battery info found.\n");
     for (auto& s : list) {
         Accent accent = BrandOf(s);
@@ -1612,16 +1658,7 @@ int ListToConsole(bool dump) {
 
 // Machine-readable device list, shared with the Linux entry point (src/json_output.h).
 int ListJson() {
-    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (!out || out == INVALID_HANDLE_VALUE) {
-        if (AttachConsole(ATTACH_PARENT_PROCESS))
-            out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    }
-    std::string text = DevicesToJson(PollDevices(SavedSources()));  // UTF-8
-    if (out && out != INVALID_HANDLE_VALUE) {
-        DWORD written = 0;
-        WriteFile(out, text.data(), (DWORD)text.size(), &written, nullptr);
-    }
+    WriteUtf8(ConsoleOutput(), DevicesToJson(PollToPrint()));
     return 0;
 }
 
@@ -1732,8 +1769,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
-    // drain results posted after shutdown started
-    while (PeekMessageW(&m, nullptr, WM_RESULTS, WM_RESULTS, PM_REMOVE)) delete reinterpret_cast<std::vector<DeviceStatus>*>(m.lParam);
     if (notify) UnregisterDeviceNotification(notify);
     if (displayNotify) UnregisterPowerSettingNotification(displayNotify);
     if (g_worker) CloseHandle(g_worker);

@@ -81,6 +81,7 @@ void PollHub5565Headsets(PollContext& ctx) {
             if (answered) break;
         }
         if (m.needsReply && !answered) continue;
+        s.silent = !answered;
         ctx.Add(s, m.vid, m.pid);
     }
 }

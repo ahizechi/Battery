@@ -12,7 +12,6 @@
 // 32C2:0064 (Discord request, untested): another "2.4G Mouse" dongle with the same product id and the same
 // FFB5:0001 8/8 collection, so the same query is sent; only replies of the exact frame shape are accepted.
 #include "drivers.h"
-#include "family_readers.h"
 
 #include <algorithm>
 
@@ -49,8 +48,6 @@ bool QueryBattery(HidDev &d, int &pct)
 }
 
 }  // namespace
-
-bool RaigorQueryBattery(HidDev &device, int &percent) { return QueryBattery(device, percent); }
 
 void PollRaigor(PollContext &ctx)
 {

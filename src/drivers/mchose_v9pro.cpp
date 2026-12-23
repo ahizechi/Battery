@@ -16,7 +16,6 @@
 // kept as asleep with its last value, so the 2.4 GHz connection no longer drops out of the list after the
 // grace period while the headset is idle or on its cable. One query is resent before giving up.
 #include "drivers.h"
-#include "family_readers.h"
 
 namespace {
 
@@ -69,15 +68,6 @@ Reply QueryBattery(const HidColl& c, int& percent, bool& charging, bool& full, b
 }
 
 }  // namespace
-
-BlkReading BlkQuery(const HidColl& collection) {
-    BlkReading reading;
-    bool opened = false;  // set by the query, not needed here
-    Reply got = QueryBattery(collection, reading.percent, reading.charging, reading.full, opened);
-    reading.answered = got != Reply::None;
-    reading.off = got == Reply::Off;
-    return reading;
-}
 
 void PollMchoseV9Pro(PollContext& ctx) {
     if (ctx.IsClaimed(kVid, kPid)) return;

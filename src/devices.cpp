@@ -48,8 +48,10 @@ bool IsBluetoothHid(const HidColl& c) {
 
 }  // namespace
 
-std::vector<DeviceStatus> PollDevices(const PollOptions& options) {
+std::vector<DeviceStatus> PollDevices(const PollOptions& options, unsigned* againMs) {
     PollContext ctx;
+    ctx.nextPollMs = options.nextPollMs;
+    ctx.early = options.early;
     ctx.colls = EnumHid();
     auto ignored = IgnoredDevices();
     ignored.insert(ignored.end(), options.skip.begin(), options.skip.end());
@@ -147,7 +149,7 @@ std::vector<DeviceStatus> PollDevices(const PollOptions& options) {
     PollHyperX(ctx);
     PollLogitechG435(ctx);  // before the HID++ driver, which shares the vendor id
     PollLogitechG435Acb(ctx);  // likewise
-    PollLogitechG435Jieli(ctx);
+    if (options.bluetooth) PollLogitechG435Jieli(ctx);  // its level comes from Windows' Bluetooth data
     PollLogitechG735(ctx);  // likewise
     PollLogitechCenturion(ctx);  // likewise
     PollLogitechG321(ctx);  // likewise
@@ -195,11 +197,13 @@ std::vector<DeviceStatus> PollDevices(const PollOptions& options) {
     PollMl903Nearlink(ctx);
     PollHidBatteryClass(ctx);
     if (options.bluetooth) PollJblSpeaker(ctx);  // before the Bluetooth fallback, which skips devices listed by name
+    else StopJblSpeaker();
     if (options.bluetooth) PollBluetooth(ctx);  // before the generic HID check: Windows' own level wins
     PollGenericHid(ctx);
     if (options.bluetooth) PollArmorX(ctx);  // claims 045E:0B12 so the Xbox fallback skips the dongle's fake "Full"
     if (options.xinput) PollXInput(ctx);
     EndBlePoll();  // when no driver listened for broadcasts this time: stop scanning, release the watcher
+    if (againMs) *againMs = ctx.againMs;
     return DedupeByKey(std::move(ctx.out));
 }
 

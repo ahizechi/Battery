@@ -19,7 +19,6 @@
 // The query only reads. If the headset is off, or the dongle does not answer this query, nothing is
 // shown and the dongle is claimed so no other driver writes to it.
 #include "drivers.h"
-#include "family_readers.h"
 
 #include <algorithm>
 
@@ -128,10 +127,6 @@ int ReadLevel(const HidColl& c) {
 }
 
 }  // namespace
-
-int RaceReadLevel(const HidColl& collection) { return ReadLevel(collection); }
-
-bool EvisionReadBattery(HidDev& device, DeviceStatus& status) { return ReadCelerisBattery(device, status); }
 
 void PollEndorfy(PollContext& ctx) {
     // LIV Plus Wireless on its Compx 2.4 GHz receiver (the USB cable and Bluetooth use

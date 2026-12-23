@@ -386,10 +386,10 @@ constexpr BYTE kScOk = 0, kScBusy = 1, kScOffline = 2, kScDataError = 3;
 constexpr int kScDeadlineMs = 1000;  // the cable answers within a few ms, the receiver within ~100 ms
 constexpr int kScResendMs = 250;
 
-enum class ScResult { Ok, Offline, NoReading, Failed };  // NoReading: the SC580 answered, no usable level
+enum class ScResult { Ok, Offline, Failed };
 
 // Sends 30 00 01 00 ... and waits for an OK reply, resending on busy / stale replies within one deadline.
-ScResult Sc580Info(HidDev& d, std::vector<BYTE>& data, bool allowResend = true) {
+ScResult Sc580Info(HidDev& d, std::vector<BYTE>& data) {
     std::vector<BYTE> req(33, 0);  // report id 0 + 32-byte payload; the checksum over empty data is 0
     req[1] = kScGetInfo;
     req[3] = 0x01;
@@ -399,7 +399,7 @@ ScResult Sc580Info(HidDev& d, std::vector<BYTE>& data, bool allowResend = true) 
     std::vector<BYTE> r;
     while (left() > 0) {
         if (!d.Write(req)) return ScResult::Failed;
-        ULONGLONG resendAt = allowResend ? GetTickCount64() + kScResendMs : end;
+        ULONGLONG resendAt = GetTickCount64() + kScResendMs;
         bool retry = false;
         while (!retry) {
             int wait = (int)std::min<LONGLONG>((LONGLONG)resendAt - (LONGLONG)GetTickCount64(), left());
@@ -411,7 +411,6 @@ ScResult Sc580Info(HidDev& d, std::vector<BYTE>& data, bool allowResend = true) 
             if (n < 32) continue;
             if (r[0] == 0xD1 || r[0] == 0xD2) continue;  // pushed power / DPI notifications
             if (r[0] != kScGetInfo) {                   // the receiver's reply to an earlier request
-                if (!allowResend) continue;             // one frame: keep reading until the deadline
                 retry = true;
                 continue;
             }
@@ -423,13 +422,11 @@ ScResult Sc580Info(HidDev& d, std::vector<BYTE>& data, bool allowResend = true) 
             case kScOffline:
                 return ScResult::Offline;
             case kScBusy:
-                if (!allowResend) return ScResult::NoReading;  // one frame: no retry, and no AJ179 command
                 Sleep((DWORD)std::min(300, left()));
                 retry = true;
                 break;
             case kScDataError:
             default:
-                if (!allowResend) return ScResult::NoReading;  // one frame: no retry, and no AJ179 command
                 retry = true;
                 break;
             }
@@ -485,68 +482,7 @@ void PollSc580(PollContext& ctx) {
     }
 }
 
-// --- CBMouse 33-byte summed battery frame, shared by the SC580 and the AJAZZ AJ179 ---
-// The AJ179 (misc_mice.cpp PollAjazz) answers the same layout with command 0x10 instead of the SC580's 0x30.
-
-constexpr BYTE kAjazzGetInfo = 0x10;
-
-// Decodes the payload (reply bytes 4..30, 27 bytes) of a frame whose checksum the caller already verified.
-// Both vendors put the charge state at payload[8], the level at payload[9] and the online / mouse-connected
-// flag at payload[10]. A zero-payload echo has sum 0 and passes the checksum, so it is rejected here.
-bool DecodeCbmousePayload(BYTE command, const std::vector<BYTE>& payload, int& percent, bool& charging) {
-    if (payload.size() < 27) return false;
-    bool payloadNonZero = false;
-    for (BYTE value : payload) payloadNonZero = payloadNonZero || value != 0;
-    if (!payloadNonZero) return false;
-    if (payload[10] == 0) return false;  // mouse asleep or out of range behind the receiver
-    if (payload[9] > 100) return false;
-    if (command == kScGetInfo) {
-        // Charge state: 0 on battery, 1 charging, 2 full. While charging the fixed 100 is not the real
-        // level, so the level stays unknown (-1) as in PollSc580; state 2 (full) keeps its 100.
-        charging = payload[8] == 1;
-        percent = charging ? -1 : payload[9];
-        return true;
-    }
-    if (command == kAjazzGetInfo) {
-        charging = payload[8] != 0;  // any non-zero charging flag
-        percent = payload[9];
-        return true;
-    }
-    return false;
-}
-
 }  // namespace
-
-// CBMouse 33-byte summed battery frame (usage page FF02, usage 0x0000, 33-byte in/out reports, report id 0).
-// The AULA SC580 is asked first (command 30 00 01, the read-only device info PollSc580 uses); the AJAZZ AJ179
-// command (report id 0, command 10) is tried only when no usable SC580 reply arrived: silence, or only
-// damaged or foreign frames. Any SC580 answer ends the read.
-// `charging` is reply byte 12: SC580 charge state 1 (state 2 = full is not charging), AJ179 any non-zero.
-bool CbmouseReadBattery(const HidColl& collection, int& percent, bool& charging) {
-    HidDev device;
-    if (!device.Open(collection)) return false;
-
-    std::vector<BYTE> payload;
-    const ScResult sc = Sc580Info(device, payload, false);  // one frame, no resend
-    if (sc == ScResult::Ok && DecodeCbmousePayload(kScGetInfo, payload, percent, charging)) return true;
-    if (sc != ScResult::Failed) return false;  // the SC580 answered: never send the AJ179 command then
-
-    // AJ179: 33-byte report, report id 0, command 10, zero payload (checksum 0). The reply echoes 10 with
-    // status 0; frames of other commands and damaged frames are skipped until the deadline.
-    device.Flush();
-    if (!device.Write({ 0x00, kAjazzGetInfo })) return false;
-    const ULONGLONG deadline = GetTickCount64() + 1500;
-    std::vector<BYTE> reply;
-    while ((LONGLONG)deadline - (LONGLONG)GetTickCount64() > 0) {
-        int remainingMs = (int)((LONGLONG)deadline - (LONGLONG)GetTickCount64());
-        if (device.Read(reply, remainingMs) < 0) return false;
-        if (reply.size() < 32 || reply[0] != kAjazzGetInfo || reply[1] != 0) continue;
-        if (reply[31] != SumRange(reply, 4, 31)) continue;
-        std::vector<BYTE> ajazzPayload(reply.begin() + 4, reply.begin() + 31);
-        return DecodeCbmousePayload(kAjazzGetInfo, ajazzPayload, percent, charging);
-    }
-    return false;
-}
 
 void PollAula(PollContext& ctx) {
     PollSc580(ctx);

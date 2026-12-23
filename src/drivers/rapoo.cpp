@@ -73,8 +73,12 @@ bool IsLegacyVT3Pro(USHORT pid) {
 }
 
 // Keep open handles between polls (like PollXenta) so Windows buffers passive status reports
-// arriving during the 60 s refresh interval instead of missing mice whose push interval is >5 s.
-std::map<std::wstring, std::unique_ptr<HidDev>> g_rapoo;  // by collection path
+// arriving during the refresh interval.
+struct OpenReceiver {
+    std::unique_ptr<HidDev> dev;
+    ULONGLONG openedAt = 0;
+};
+std::map<std::wstring, OpenReceiver> g_rapoo;  // by collection path
 
 bool DrainQueued(HidDev& d, Rapoo::Battery& battery, Rapoo::Profile profile) {
     bool got = false;
@@ -86,29 +90,19 @@ bool DrainQueued(HidDev& d, Rapoo::Battery& battery, Rapoo::Profile profile) {
     return got;
 }
 
-bool WaitBattery(HidDev& d, Rapoo::Battery& battery, Rapoo::Profile profile, ULONGLONG end) {
-    do {
-        int left = (int)((LONGLONG)end - (LONGLONG)GetTickCount64());
-        std::vector<BYTE> r;
-        if (left <= 0 || d.Read(r, left) < 0) return false;
-        if (Rapoo::DecodeBattery(r.data(), r.size(), battery, profile)) return true;
-    } while (GetTickCount64() < end);
-    return false;
-}
-
-bool ReadBattery(std::unique_ptr<HidDev>& slot, const HidColl& c, Rapoo::Battery& battery,
-                 Rapoo::Profile profile, bool fresh) {
-    if (!fresh && DrainQueued(*slot, battery, profile)) return true;
-    // A passive report can take several seconds (VT1 Pro Max ~4 s; VT9 Gen 2 ~5-10 s on first open),
-    // so wait up to 5 s when no queued packet was buffered yet. One deadline covers unrelated packets.
-    ULONGLONG start = GetTickCount64();
-    ULONGLONG end = start + 5000;
-    if (WaitBattery(*slot, battery, profile, end)) return true;
-    // If a persistent handle failed immediately (e.g. receiver reset between polls), reopen once.
-    if (!fresh && GetTickCount64() - start < 50) {
-        slot->Close();
-        if (slot->Open(c)) return WaitBattery(*slot, battery, profile, end);
+// The newest report since the last poll. Nothing queued means the mouse is asleep or off, once the handle has been
+// open long enough: VT1 Pro Max sends every ~4 s, VT9 Gen 2 its first after ~5-10 s. Until then, polls again early.
+bool ReadBattery(PollContext& ctx, OpenReceiver& l, const HidColl& c, Rapoo::Battery& battery, Rapoo::Profile profile, bool fresh) {
+    const ULONGLONG start = GetTickCount64();
+    if (DrainQueued(*l.dev, battery, profile)) return true;
+    // A read waits 30 ms. One that failed at once has lost its device (receiver reset): open it again.
+    if (!fresh && !ctx.early && GetTickCount64() - start < 10) {
+        l.dev->Close();
+        if (!l.dev->Open(c)) return false;
+        l.openedAt = GetTickCount64();
     }
+    const ULONGLONG listening = GetTickCount64() - l.openedAt;
+    if (listening < 10000) ctx.PollAgain((unsigned)((listening < 5000 ? 5000 : 10000) - listening));
     return false;
 }
 
@@ -124,18 +118,19 @@ void PollRapoo(PollContext& ctx) {
                          (c.inLen() == 7 && IsLegacyVT3Pro(pid)));
              })) {
             present.insert(c->path);
-            auto& slot = g_rapoo[c->path];
-            bool fresh = !slot;
+            OpenReceiver& l = g_rapoo[c->path];
+            bool fresh = !l.dev;
             if (fresh) {
-                slot = std::make_unique<HidDev>();
-                if (!slot->Open(*c)) {
+                l.dev = std::make_unique<HidDev>();
+                if (!l.dev->Open(*c)) {
                     g_rapoo.erase(c->path);
                     continue;
                 }
+                l.openedAt = GetTickCount64();
             }
             Rapoo::Battery battery;
             auto profile = c->inLen() == 7 ? Rapoo::Profile::LegacyVT3Pro : Rapoo::Profile::Nordic54L;
-            if (!ReadBattery(slot, *c, battery, profile, fresh)) continue;
+            if (!ReadBattery(ctx, l, *c, battery, profile, fresh)) continue;
 
             const Model* model = FindModel(battery.mousePid ? battery.mousePid : pid);
             USHORT identity = model ? (model->cable ? model->cable : model->receiver)

@@ -20,7 +20,6 @@
 // Redragon ids from github.com/EliottV17/redragon-battery-omarchy and github.com/pingpingjinping/g49-web-control.
 // The older dual-mode M913 on the Areson 25A7:FA07 / FA08 receiver is handled by areson.cpp.
 #include "drivers.h"
-#include "family_readers.h"
 #include "kysona_hide.h"
 #include "kysona_not_compx.h"
 #include "pulsar_models.h"
@@ -143,13 +142,15 @@ std::wstring CleanName(std::wstring n, USHORT vid, USHORT pid) {
     return n;
 }
 
-// The last answer is kept so the name does not fall back to the dongle's while the mouse sleeps. A
-// dongle whose awake mouse ignores the request is not asked again: every miss costs the full reply timeout.
+// The last answer is kept so the name does not fall back to the dongle's while the mouse sleeps. After a
+// miss the mouse is asked again only once it has slept: every miss costs the full reply timeout.
 std::wstring PulsarModel(HidDev& d, USHORT pid, bool awake) {
     static std::map<USHORT, std::wstring> known;
     static std::set<USHORT> silent;
     std::vector<BYTE> r;
-    if (awake && !silent.count(pid)) {
+    if (!awake) {
+        silent.erase(pid);
+    } else if (!silent.count(pid)) {
         if (!Query(d, 0x10, r)) {
             silent.insert(pid);
         } else if (r[2] == 0 && r[5] >= 2) {
@@ -161,8 +162,6 @@ std::wstring PulsarModel(HidDev& d, USHORT pid, bool awake) {
 }
 
 }  // namespace
-
-bool KysonaQuery(HidDev& device, BYTE command, std::vector<BYTE>& reply) { return Query(device, command, reply); }
 
 void PollKysona(PollContext& ctx) {
     std::vector<std::wstring> seenNames;

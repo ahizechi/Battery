@@ -13,7 +13,7 @@
 // then exposes each GATT service as a device interface whose class GUID is the service UUID, which
 // the Win32 GATT API (bluetoothleapis.h) can open. Connecting can take seconds (or time out while
 // the pad is off), so the query runs on its own thread at most every two minutes and the poll only
-// reports the cached result. While the pad is known, the dongle is claimed so the XInput fallback
+// reports the last result (PollContext::LevelCounts: when that is good enough, and when to poll again). While the pad is known, the dongle is claimed so the XInput fallback
 // does not also show it as a full "Xbox controller".
 #include "drivers.h"
 
@@ -222,6 +222,8 @@ DWORD WINAPI QueryThread(LPVOID) {
         if (r.charging && g_state.lastOk) r.percent = g_state.reading.percent;
         g_state.reading = r;
         g_state.lastOk = GetTickCount64();
+    } else if (GetTickCount64() - g_state.lastOk >= kStaleMs) {
+        g_state.lastOk = 0;  // off: its old level must not come back while the next query runs
     }
     g_state.running = false;
     return 0;
@@ -237,39 +239,26 @@ void PollGameSirBle(PollContext& ctx) {
     bool dongle = false;
     for (const auto& c : ctx.colls) dongle |= c.vid == kVid && c.pid == kDonglePid;
 
-    HANDLE first = nullptr;  // the very first read is waited for (app start, --list)
-    {
-        ULONGLONG now = GetTickCount64();
-        std::lock_guard<std::mutex> lock(g_state.m);
-        if (g_state.address != pad.address) {  // another pad paired: forget the old reading
-            g_state.address = pad.address;
-            g_state.lastOk = 0;
-            g_state.lastAttempt = 0;
-        }
-        g_state.path = pad.path;
-        ULONGLONG wait = g_state.lastOk && g_state.lastOk >= g_state.lastAttempt ? kQueryEveryMs : kRetryMs;
-        if (!g_state.running && (!g_state.lastAttempt || now - g_state.lastAttempt >= wait)) {
-            bool isFirst = !g_state.lastAttempt;
-            g_state.lastAttempt = now;
-            if (HANDLE t = CreateThread(nullptr, 0, QueryThread, nullptr, 0, nullptr)) {
-                g_state.running = true;
-                if (isFirst) first = t;
-                else CloseHandle(t);
-            }
-        }
-    }
-    if (first) {
-        // One absolute 4 s deadline, once per run, so the first refresh (and --list) can show the
-        // level: an awake pad answers in about 2-3 s. Later polls never wait; a read that is still
-        // running (pad asleep) finishes on its thread and shows on the next refresh.
-        WaitForSingleObject(first, 4000);
-        CloseHandle(first);
-    }
-
     // The dongle's XInput battery is meaningless ("Full"), so keep it out of the fallbacks.
     if (dongle) ctx.Claim(kVid, kDonglePid);
+
+    ULONGLONG now = GetTickCount64();
     std::lock_guard<std::mutex> lock(g_state.m);
-    if (!g_state.lastOk || GetTickCount64() - g_state.lastOk >= kStaleMs) return;
+    if (g_state.address != pad.address) {  // another pad paired: forget the old reading
+        g_state.address = pad.address;
+        g_state.lastOk = 0;
+        g_state.lastAttempt = 0;
+    }
+    g_state.path = pad.path;
+    ULONGLONG wait = g_state.lastOk && g_state.lastOk >= g_state.lastAttempt ? kQueryEveryMs : kRetryMs;
+    if (!ctx.early && !g_state.running && (!g_state.lastAttempt || now - g_state.lastAttempt >= wait)) {
+        g_state.lastAttempt = now;
+        if (HANDLE t = CreateThread(nullptr, 0, QueryThread, nullptr, 0, nullptr)) {
+            g_state.running = true;
+            CloseHandle(t);
+        }
+    }
+    if (!ctx.LevelCounts(g_state.lastOk, g_state.running ? g_state.lastAttempt : 0, kStaleMs)) return;
 
     DeviceStatus s;
     s.key = L"gamesir-ble:" + pad.address;

@@ -161,6 +161,17 @@ int main() {
     ctx = Poll({other});
     assert(ctx.out.empty() && Pings(other, 1) == 1 && !ctx.IsClaimed(0x046D, 0xC548));
 
+    // A receiver that answers for no slot must not hold the poll for a second per slot; a device behind three
+    // silent slots is still found.
+    Configure(other, {{1, Mode::Silent}, {2, Mode::Silent}, {3, Mode::Silent}, {4, Mode::Silent}, {5, Mode::Silent}, {6, Mode::Silent}});
+    const auto began = Clock::now();
+    ctx = Poll({other});
+    assert(ctx.out.empty() && Pings(other, 6) == 1);
+    assert(Clock::now() - began < std::chrono::milliseconds(4000));
+    Configure(other, {{1, Mode::Silent}, {2, Mode::Silent}, {3, Mode::Silent}, {4, Mode::Awake}});
+    ctx = Poll({other});
+    assert(ctx.out.size() == 1 && ctx.out[0].key == L"logi:C548:4");
+
     auto direct = Collection(0xC534, L"8&11111111&0", true);
     Configure(direct, {{0xFF, Mode::Silent}});
     ctx = Poll({direct});
